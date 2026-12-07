@@ -1,0 +1,13 @@
+{
+  "AppVersion": "1.0.0.0",
+  "Title": "ILLIT :II:+ Frosted Rainbow Stage (v1.0.0)",
+  "Thumbnail": "assets/preview.png",
+  "Preview": "assets/preview.png",
+  "Desc": "純黑 OLED 中央 ILLIT :II:+ 柔霧彩虹全自動即時音訊動態桌布（分塊滿空、亮暗反差、RK-S98 待機呼吸、四邊流光、背景漣漪與空心追光）",
+  "Author": "原來如此>_<",
+  "License": "MIT",
+  "Contact": "",
+  "Type": 1,
+  "FileName": "index.html",
+  "Arguments": "--audio"
+}

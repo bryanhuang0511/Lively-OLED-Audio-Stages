@@ -1,0 +1,1392 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BABYMONSTER Full Banner — Lively Wallpaper</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #000000;
+      user-select: none;
+    }
+    #stage {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      display: block;
+      background: #000000;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="stage"></canvas>
+
+  <script>
+    'use strict';
+
+    // =========================================================================
+    // 1. Locked Zero-Config Automatic Stage Settings
+    // =========================================================================
+    const cfg = {
+      visualStageMode: 0,     // Locked Auto: IDLE -> Breath, CALM -> Block Fill, GROOVE/DROP -> Blend
+      colorScheme: 0,         // Locked Full Frosted Rainbow
+      logoScale: 76,          // % of screen width (wide 10.5:1 banner)
+      sensitivity: 125,       // % (WASAPI loopback gain)
+      vibrancy: 30,           // RK-S98 Frosted Baseline
+      showEdgeGlow: true,
+      showRipples: true,
+      showRimChase: true
+    };
+
+    const FROST_SCHEMES = [
+      { name: '柔霧全彩虹', full: true }
+    ];
+
+    function mapSchemeHue(rawHue) {
+      return ((rawHue % 1) + 1) % 1;
+    }
+
+    const canvas = document.getElementById('stage');
+    const ctx = canvas.getContext('2d');
+    let cw = 1920, ch = 1080, dpr = 1;
+    let stageReady = false;
+    let baseGeom = null;
+
+    function resize() {
+      cw = Math.max(320, window.innerWidth);
+      ch = Math.max(240, window.innerHeight);
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.floor(cw * dpr);
+      canvas.height = Math.floor(ch * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      if (stageReady) rebuildScreenAssets();
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    // =========================================================================
+    // 2. BABYMONSTER 12-Block Full Banner SVG Vector Geometry (Split 'O')
+    // =========================================================================
+    const LOGO_VB_W = 220.0;
+    const LOGO_VB_H = 20.92;
+    const LOGO_SVG_PATHS = [
+      // 0: B
+      'M0 0.466309H8.50154C12.6083 0.466309 15.3946 2.59233 15.3946 5.43468C15.3946 7.79013 14.2449 9.36808 12.6669 9.88556C15.3946 10.4591 16.4856 12.6132 16.4856 14.9406C16.4856 18.2724 13.9594 20.3984 9.13375 20.3984H0V0.46886V0.466309ZM7.86935 7.81817C9.18983 7.81817 10.0795 7.38736 10.0795 6.20964C10.0795 4.97583 9.04452 4.54501 7.66796 4.54501H5.60057V7.81817H7.86935ZM8.44291 16.0597C9.93674 16.0597 10.9411 15.3995 10.9411 14.2217C10.9411 13.1307 10.0515 12.4118 8.499 12.4118H5.59802V16.0597H8.44036H8.44291Z',
+      // 1: A
+      'M25.2318 0.466309H30.5443L38.9006 20.3959H33.1292L31.6354 16.5186H24.1102L22.6444 20.3959H16.873L25.2293 0.466309H25.2318ZM29.9988 11.953L27.8728 6.35239L25.7468 11.953H29.9963H29.9988Z',
+      // 2: B
+      'M40.782 0.466309H49.2835C53.3903 0.466309 56.1765 2.59233 56.1765 5.43468C56.1765 7.79013 55.0269 9.36808 53.4489 9.88556C56.1765 10.4591 57.2676 12.6132 57.2676 14.9406C57.2676 18.2724 54.7413 20.3984 49.9157 20.3984H40.7845V0.46886L40.782 0.466309ZM48.6513 7.81817C49.9718 7.81817 50.8615 7.38736 50.8615 6.20964C50.8615 4.97583 49.8265 4.54501 48.4499 4.54501H46.3826V7.81817H48.6513ZM49.2249 16.0597C50.7187 16.0597 51.7231 15.3995 51.7231 14.2217C51.7231 13.1307 50.8334 12.4118 49.281 12.4118H46.38V16.0597H49.2223H49.2249Z',
+      // 3: Y
+      'M64.4179 12.9293L57.5835 0.466309H63.7576L67.2908 6.90046L70.824 0.466309H76.9981L70.1637 13.016V20.3959H64.4204V12.9293H64.4179Z',
+      // 4: M
+      'M79.0555 0.466309H83.565L89.7111 10.5764L95.8572 0.466309H100.367L100.395 20.3959H95.3984V10.918L89.7111 19.8198L84.0239 10.918V20.3959H79.0275L79.0555 0.466309Z',
+      // 5: O (Left half)
+      'M111.843 15.4507C109.702 14.7854 108.147 12.7893 108.147 10.4313C108.147 8.07334 109.702 6.07732 111.843 5.41198V0.0969238C106.798 0.86423 102.949 5.2208 102.949 10.4313C102.949 15.6929 106.798 20.0086 111.843 20.7657V15.4507Z',
+      // 6: O (Right half)
+      'M114.963 0.0916748V5.41183C117.105 6.07717 118.66 8.07319 118.66 10.4312C118.66 12.7892 117.105 14.7852 114.963 15.4505V20.7707C119.985 20.0314 123.857 15.7055 123.857 10.4312C123.857 5.2079 119.985 0.841136 114.963 0.0916748Z',
+      // 7: N
+      'M131.495 9.39612V20.3959H126.412V0.466309H130.49L138.877 8.65176V0.466309H143.988V20.7706H143.356L131.495 9.39867V9.39612Z',
+      // 8: S
+      'M164.316 13.99C164.316 15.2875 163.974 16.4831 163.288 17.5792C162.603 18.6728 161.647 19.5038 160.415 20.0698C159.187 20.6331 157.634 20.9161 155.766 20.9161C152.482 20.9161 150.206 20.2559 148.941 18.9303C147.68 17.6098 147.047 15.6087 146.879 13.5693H152.322C152.449 14.5049 152.696 15.2187 153.066 15.7157C153.68 16.534 154.749 16.8043 155.891 16.8043C156.742 16.8043 157.721 16.5391 158.182 16.1211C158.644 15.703 158.832 15.1575 158.832 14.6043C158.832 14.0511 158.613 13.6101 158.175 13.1972C157.736 12.7842 156.716 12.3916 155.118 12.0245C152.5 11.4076 150.321 10.8442 149.207 9.82203C148.082 8.80235 147.522 7.49971 147.522 5.91922C147.522 4.87915 147.807 3.89771 148.383 2.97236C148.959 2.047 149.823 1.32048 150.978 0.792802C152.133 0.262571 153.716 0 155.727 0C158.195 0 160.076 0.481798 161.371 1.44284C162.666 2.40389 163.436 3.9334 163.683 6.02883H157.991C157.823 5.29466 157.532 4.74659 157.117 4.3897C156.637 3.97674 155.977 3.7677 155.136 3.7677C154.443 3.7677 153.917 3.9232 153.568 4.2291C153.216 4.53756 153.041 4.91229 153.041 5.3533C153.041 5.67449 153.186 5.9651 153.476 6.22257C153.757 6.49024 154.425 6.73751 155.478 6.96694C158.085 7.5558 159.954 8.15231 161.083 8.75391C162.213 9.35552 163.031 10.105 163.546 10.9972C164.061 11.8894 164.316 12.8862 164.316 13.99Z',
+      // 9: T
+      'M171.216 5.06018H165.85V0.463989H181.867V5.06018H176.501V20.3961H171.216V5.06018Z',
+      // 10: E
+      'M185.076 0.466309H200.037V5.00387H190.876V7.8768H198.6V12.473H190.876V15.8609H200.037V20.3984H185.076V0.46886V0.466309Z',
+      // 11: R
+      'M220 20.3959L216.383 12.9166C217.999 11.9759 219.76 10.6452 219.76 7.2497C219.76 2.59743 216.508 0.466309 212.026 0.466309H203.726V20.3959H208.952V14.0331H211.019C211.121 14.0331 211.226 14.028 211.328 14.0254L214.292 20.3959H219.997H220ZM208.954 5.0319H211.167C213.321 5.0319 214.45 5.52645 214.45 7.2497C214.45 8.74353 213.352 9.4675 211.226 9.4675H208.957V5.0319H208.954Z'
+    ];
+    const BLOCK_COUNT = LOGO_SVG_PATHS.length;
+
+    let basePaths = [];
+    let basePerims = [];
+    let normCentroids = [];
+    let normBBoxes = [];
+
+    function initLogoMetrics() {
+      basePaths = LOGO_SVG_PATHS.map(d => new Path2D(d));
+      const svgNS = 'http://www.w3.org/2000/svg';
+      const measurer = document.createElementNS(svgNS, 'path');
+      basePerims = LOGO_SVG_PATHS.map(d => {
+        measurer.setAttribute('d', d);
+        return measurer.getTotalLength();
+      });
+    }
+
+    function buildLogoGeometry(cx, cy, logoW) {
+      let scale = logoW / LOGO_VB_W;
+      let h = LOGO_VB_H * scale;
+      if (h > ch * 0.48) {
+        h = ch * 0.48;
+        scale = h / LOGO_VB_H;
+        logoW = LOGO_VB_W * scale;
+      }
+      const ox = cx - logoW * 0.5;
+      const oy = cy - h * 0.5;
+      const u = h / 3.0;
+      const mat = new DOMMatrix().translate(ox, oy).scale(scale, scale);
+
+      const shapes = basePaths.map(bp => {
+        const p = new Path2D();
+        p.addPath(bp, mat);
+        return p;
+      });
+      const centroids = normCentroids.map(([nx, ny]) => [ox + nx * logoW, oy + ny * h]);
+      const perimeters = basePerims.map(len => len * scale);
+      const padSrc = 2;
+      const bboxes = normBBoxes.map(([nx0, ny0, nx1, ny1]) => {
+        const sx = Math.max(0, Math.floor(nx0 * FROST_W) - padSrc);
+        const sy = Math.max(0, Math.floor(ny0 * FROST_H) - padSrc);
+        const sx2 = Math.min(FROST_W, Math.ceil(nx1 * FROST_W) + padSrc);
+        const sy2 = Math.min(FROST_H, Math.ceil(ny1 * FROST_H) + padSrc);
+        const sw = Math.max(1, sx2 - sx);
+        const sh = Math.max(1, sy2 - sy);
+        return {
+          sx, sy, sw, sh,
+          dx: ox + (sx / FROST_W) * logoW,
+          dy: oy + (sy / FROST_H) * h,
+          dw: (sw / FROST_W) * logoW,
+          dh: (sh / FROST_H) * h
+        };
+      });
+
+      return { u, ox, oy, w: logoW, h, cx, cy, shapes, centroids, perimeters, bboxes };
+    }
+
+    // =========================================================================
+    // 3. Passive Audio Engine (Lively WASAPI 128-bin Loopback Only)
+    // =========================================================================
+    const spectrum = new Float32Array(128);
+    const smoothSpec = new Float32Array(128);
+    const prevPacketSpec = new Float32Array(128);
+
+    const EDGE_TIER_SPEEDS = [0.18, 0.30, 0.42, 0.78, 1.02, 1.20];
+    const EDGE_TIER_UP = [0.18, 0.34, 0.50, 0.68, 0.84];
+    const EDGE_TIER_HYST = 0.035;
+
+    const af = {
+      subBass: 0, bass: 0, mid: 0, high: 0, rms: 0, onset: 0,
+      time: 0,
+      bassHaloEnv: 0, edgeBassEnv: 0, pulseEnv: 0,
+      rainbowPhase: 0, breathPhase: 0,
+      edgePhase: 0, edgeAlpha: 0, edgeTier: 0, edgeSpeed: EDGE_TIER_SPEEDS[0],
+      chasePhase: 0,
+      energyState: 'IDLE'
+    };
+
+    const blockBandRanges = [];
+    (() => {
+      const minBin = 2, maxBin = 100;
+      let prev = minBin;
+      for (let b = 0; b < BLOCK_COUNT; b++) {
+        const next = (b === BLOCK_COUNT - 1)
+          ? maxBin
+          : Math.max(prev + 1, Math.round(minBin * Math.pow(maxBin / minBin, (b + 1) / BLOCK_COUNT)));
+        blockBandRanges.push([prev, Math.min(128, next)]);
+        prev = next;
+      }
+    })();
+
+    const blockBandAvg = new Float32Array(BLOCK_COUNT).fill(0.015);
+    const blockAccent = new Float32Array(BLOCK_COUNT);
+    const blockLevel = new Float32Array(BLOCK_COUNT).fill(0.03);
+    const blockKick = new Float32Array(BLOCK_COUNT);
+    const LOGICAL_IDX = [0, 1, 2, 3, 4, 5, 5, 6, 7, 8, 9, 10];
+    const LOGICAL_COUNT = 11;
+    const patW = { STEP_LR: 1, SEG2: 0, SEG3: 0 };
+    let activeChoreoMode = 'STEP_LR';
+    let agcBassAvg = 0.015, agcMidAvg = 0.015, agcTotalAvg = 0.02, agcPeakBinAvg = 0.015, songPeakRms = 0.03;
+    let rmsFast = 0, rmsMed = 0, rmsSlow = 0;
+    let bedEnv = 0, phraseLoudEnv = 0, riserEnv = 0, riserVis = 0;
+    let lastSlamAt = -10, slamHoldTimer = 0, slamDarkTimer = 0, slamEnv = 0, slamBurstEnv = 0;
+    let lastOnsetAt = -10, lastSeg2At = -10, lastSeg3At = -10;
+    let seg2Idx = 0, seg3Idx = 0, segPulseEnv = 0;
+    let segHoldMode = 'NONE', segHoldTimer = 0, segFastDecay = false;
+    let stepTarget = 0, stepPosUnwrapped = 0, stepHitEnv = 0;
+    let rippleSeq = 0;
+    const R2_A1 = 0.7548776662466927;
+    const R2_A2 = 0.5698402909980532;
+
+    const ripples = [];
+    const shockwaves = [];
+    let livelyActive = false;
+    let lastLivelyAt = 0;
+    let packetFlux = 0;
+    let lastKickAt = -10;
+    let lastRippleAt = -10;
+    let silenceTimer = 1.0;
+    let idleWeight = 1.0;
+    let agcRmsPeak = 0.04;
+    let agcSubAvg = 0.015;
+    let agcMelodyAvg = 0.015;
+    let agcFluxPeak = 0.03;
+    let tierEnergy = 0;
+    let isPaused = false;
+    let rafId = 0;
+
+    function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
+    function smoothstep(e0, e1, x) {
+      const t = clamp((x - e0) / Math.max(1e-5, e1 - e0), 0, 1);
+      return t * t * (3 - 2 * t);
+    }
+    function ema(cur, tgt, dt, atk, dec) {
+      const tau = tgt > cur ? atk : dec;
+      const a = 1 - Math.exp(-dt / Math.max(tau, 0.001));
+      return cur + (tgt - cur) * a;
+    }
+
+    window.livelyAudioListener = function (audioArray) {
+      if (!audioArray || audioArray.length === 0) return;
+      livelyActive = true;
+      lastLivelyAt = performance.now();
+      const n = Math.min(128, audioArray.length);
+      let flux = 0;
+      for (let i = 0; i < n; i++) {
+        const v = clamp(Number(audioArray[i]) || 0, 0, 1.5);
+        const diff = v - prevPacketSpec[i];
+        if (diff > 0) flux += diff;
+        prevPacketSpec[i] = v;
+        spectrum[i] = v;
+      }
+      packetFlux = Math.max(packetFlux, clamp((flux * (cfg.sensitivity / 100)) / 14, 0, 1));
+    };
+
+    function updateFeatures(dt) {
+      af.time += dt;
+      const sens = cfg.sensitivity / 100;
+
+      if (!livelyActive || (performance.now() - lastLivelyAt > 1200)) {
+        for (let i = 0; i < 128; i++) {
+          spectrum[i] = 0;
+          prevPacketSpec[i] = 0;
+        }
+        packetFlux = 0;
+      }
+
+      let rawSum = 0, peakBinRaw = 0, peakBinVal = 0;
+      let subSum = 0, bSum = 0, mSum = 0, hSum = 0, total = 0;
+      let melodyPeakBin = 34, melodyPeakVal = -1;
+      for (let i = 0; i < 128; i++) {
+        const rawV = spectrum[i];
+        rawSum += rawV;
+        if (rawV > peakBinRaw) peakBinRaw = rawV;
+
+        const tgt = clamp(rawV * sens, 0, 1.3);
+        smoothSpec[i] = ema(smoothSpec[i], tgt, dt, 0.025, 0.14);
+        if (i >= 2 && tgt > peakBinVal) peakBinVal = tgt;
+
+        if (i < 6) subSum += tgt;
+        if (i < 12) bSum += tgt;
+        if (i >= 14 && i < 54) mSum += tgt;
+        else if (i >= 54) hSum += tgt;
+        if (i >= 14 && tgt > melodyPeakVal) {
+          melodyPeakVal = tgt;
+          melodyPeakBin = i;
+        }
+        total += tgt;
+      }
+
+      const rawRmsRaw = rawSum / 128;
+      const soundPresent = (rawRmsRaw >= 0.004 || peakBinRaw >= 0.012);
+      if (soundPresent) silenceTimer = 0;
+      else silenceTimer = Math.min(10, silenceTimer + dt);
+
+      const isPureIdle = silenceTimer >= 0.8;
+      idleWeight = ema(idleWeight, isPureIdle ? 1 : 0, dt, 0.45, 0.35);
+      const audioWeight = 1 - idleWeight;
+
+      const rawSubBass = subSum / 6;
+      const rawBass = bSum / 12;
+      const rawMid = mSum / 40;
+      const rawHigh = hSum / 74;
+      const rawRms = total / 128;
+      const rawFlux = packetFlux;
+      packetFlux = Math.max(0, packetFlux - dt * 5.0);
+
+      agcRmsPeak = ema(agcRmsPeak, rawRms, dt, 0.25, 4.0);
+      agcSubAvg = ema(agcSubAvg, rawSubBass, dt, 0.55, 1.25);
+      agcMelodyAvg = ema(agcMelodyAvg, rawMid * 0.55 + rawHigh * 0.45, dt, 0.45, 1.15);
+      agcFluxPeak = ema(agcFluxPeak, rawFlux, dt, 0.25, 3.5);
+      const agcDenom = Math.max(0.04, agcRmsPeak);
+      const fluxDenom = Math.max(0.03, agcFluxPeak);
+
+      const normSubBass = isPureIdle ? 0 : clamp(rawSubBass / Math.max(0.04, agcDenom * 1.15), 0, 1);
+      const normBass = isPureIdle ? 0 : clamp(rawBass / Math.max(0.04, agcDenom * 1.10), 0, 1);
+      const normMid = isPureIdle ? 0 : clamp(rawMid / Math.max(0.04, agcDenom * 1.05), 0, 1);
+      const normHigh = isPureIdle ? 0 : clamp(rawHigh / Math.max(0.04, agcDenom * 1.00), 0, 1);
+      const normRms = isPureIdle ? 0 : clamp(rawRms / agcDenom, 0, 1);
+      const normFlux = isPureIdle ? 0 : clamp(rawFlux / fluxDenom, 0, 1);
+
+      af.subBass = ema(af.subBass, normSubBass, dt, 0.04, 0.20);
+      af.bass = ema(af.bass, normBass, dt, 0.04, 0.20);
+      af.mid = ema(af.mid, normMid, dt, 0.06, 0.24);
+      af.high = ema(af.high, normHigh, dt, 0.05, 0.20);
+      af.rms = ema(af.rms, normRms, dt, 0.05, 0.24);
+
+      const subRatio = rawSubBass / Math.max(0.012, agcSubAvg);
+      const kickIntensity = (!isPureIdle && subRatio > 1.28 && normFlux > 0.12 && rawSubBass >= 0.010)
+        ? clamp((subRatio - 1.20) * 1.2 + normFlux * 0.35, 0.25, 1.0)
+        : 0;
+      af.onset = ema(af.onset, kickIntensity, dt, 0.04, 0.24);
+
+      af.bassHaloEnv = ema(af.bassHaloEnv, isPureIdle ? 0 : Math.max(af.subBass * 0.65, kickIntensity), dt, 0.09, 0.38);
+      af.edgeBassEnv = ema(af.edgeBassEnv, isPureIdle ? 0 : Math.max(af.subBass * 0.55, kickIntensity), dt, 0.10, 0.40);
+      af.pulseEnv = ema(af.pulseEnv, isPureIdle ? 0 : af.bass, dt, 0.10, 0.35);
+
+      if (isPureIdle) af.energyState = 'IDLE';
+      else if (af.rms < 0.34 && af.subBass < 0.36) af.energyState = 'CALM';
+      else if (af.subBass > 0.68 || af.onset > 0.45) af.energyState = 'DROP';
+      else af.energyState = 'GROOVE';
+
+      if (kickIntensity > 0 && (af.time - lastKickAt) > 0.38) {
+        lastKickAt = af.time;
+        if (shockwaves.length >= 3) shockwaves.shift();
+        shockwaves.push({ age: 0, dur: 0.52, strength: kickIntensity });
+      }
+
+      const rawMelody = rawMid * 0.55 + rawHigh * 0.45;
+      const melodyRatio = rawMelody / Math.max(0.006, agcMelodyAvg);
+      agcBassAvg = ema(agcBassAvg, rawBass, dt, 0.50, 1.25);
+      agcMidAvg = ema(agcMidAvg, rawMid, dt, 0.45, 1.15);
+      agcTotalAvg = ema(agcTotalAvg, rawRms, dt, 0.55, 1.40);
+      agcPeakBinAvg = ema(agcPeakBinAvg, peakBinVal, dt, 0.35, 1.10);
+      songPeakRms = ema(songPeakRms, isPureIdle ? Math.min(songPeakRms, 0.03) : rawRms, dt, 0.20, isPureIdle ? 1.50 : 6.50);
+      rmsFast = ema(rmsFast, rawRms, dt, 0.35, 0.35);
+      rmsMed = ema(rmsMed, rawRms, dt, 0.90, 0.90);
+      rmsSlow = ema(rmsSlow, rawRms, dt, 2.80, 2.80);
+
+      const songRef = Math.max(0.018, songPeakRms);
+      const bassRatio = rawBass / Math.max(0.008, agcBassAvg);
+      const midRatio = rawMid / Math.max(0.008, agcMidAvg);
+      const totalRatio = rawRms / Math.max(0.008, agcTotalAvg);
+      const peakRatio = peakBinVal / Math.max(0.008, agcPeakBinAvg);
+      const crest = peakBinVal / Math.max(0.001, rawRms);
+
+      // Layer 1: Scale-invariant backing bed fullness + multi-second Riser detector
+      const binThrLo = Math.max(0.006, rawRms * 0.55);
+      const binThrHi = Math.max(0.010, rawRms * 1.05);
+      let activeBinsLow = 0, activeBinsMid = 0;
+      for (let i = 0; i < 128; i++) {
+        const v = smoothSpec[i];
+        if (v >= binThrLo) activeBinsLow++;
+        if (v >= binThrHi) activeBinsMid++;
+      }
+      const specDensity = clamp((activeBinsMid / 128) * 1.35 + (activeBinsLow / 128) * 0.35, 0, 1);
+      const lowMidFullness = clamp(Math.min(rawBass, rawMid * 1.35) / Math.max(0.012, rawRms * 0.85), 0, 1);
+      const isFullBacking = !isPureIdle && crest < 11.0
+        && rawRms >= Math.max(0.010, songRef * 0.32)
+        && (specDensity * 0.55 + lowMidFullness * 0.45) >= 0.50;
+      bedEnv = ema(bedEnv, isFullBacking ? 1 : 0, dt, 0.30, 0.22);
+      const flowMix = smoothstep(0.30, 0.65, bedEnv);
+
+      const relLoud = isPureIdle ? 0 : clamp(rawRms / Math.max(0.018, songPeakRms * 0.90), 0, 1);
+      phraseLoudEnv = ema(phraseLoudEnv, relLoud, dt, 0.20, 0.45);
+      const phraseAmp = clamp(0.28 + 0.72 * smoothstep(0.08, 0.88, phraseLoudEnv), 0.28, 1.0);
+
+      const isRising = !isPureIdle
+        && rmsSlow >= Math.max(0.008, songRef * 0.14)
+        && rmsMed > rmsSlow * 1.14
+        && rmsFast >= rmsMed * 0.98
+        && slamBurstEnv < 0.25;
+      riserEnv = ema(riserEnv, isRising ? 1 : 0, dt, 0.45, 1.10);
+      const riserStep = riserEnv < 0.18 ? 0 : (Math.min(4, Math.floor(riserEnv * 4) + 1) * 0.25);
+      riserVis = ema(riserVis, isPureIdle ? 0 : riserStep, dt, 0.14, 0.28);
+
+      // Layer 2B: Strict Full-Logo Wideband Slam (massive impact/drop only, ignores normal kicks)
+      const isSlam = !isPureIdle
+        && normFlux > 0.60 && rawRms >= Math.max(0.018, songPeakRms * 0.74)
+        && (af.time - lastSlamAt) >= 0.34
+        && ((totalRatio > 1.50 && midRatio > 1.32 && (subRatio > 1.38 || bassRatio > 1.38))
+          || (bedEnv < 0.45 && totalRatio > 1.40 && midRatio > 1.25 && (subRatio > 1.30 || bassRatio > 1.30)));
+      if (isSlam) {
+        const slamGap = af.time - lastSlamAt;
+        lastSlamAt = af.time;
+        slamHoldTimer = 0.11;
+        slamDarkTimer = 0.29;
+        riserEnv = 0;
+        if (slamGap < 1.10) slamBurstEnv = 1.0;
+      }
+      slamHoldTimer = Math.max(0, slamHoldTimer - dt);
+      slamDarkTimer = Math.max(0, slamDarkTimer - dt);
+      slamEnv = ema(slamEnv, slamHoldTimer > 0 ? 1 : 0, dt, 0.028, 0.11);
+      slamBurstEnv = ema(slamBurstEnv, 0, dt, 0.05, 0.60);
+
+      // Layer 2C: Tempo- & Volume-Agnostic Onset Router (uses peakBin for quiet narrowband intros)
+      const onsetReady = (af.time - lastOnsetAt) >= 0.16;
+      const isQuietNarrow = !isPureIdle && bedEnv < 0.20 && (crest >= 11.0 || rawRms < Math.max(0.008, songRef * 0.20));
+      const isQuietPeakHit = isQuietNarrow && onsetReady && peakBinVal >= 0.015 && (peakRatio > 1.25 || normFlux > 0.15);
+      const isClapAccent = !isPureIdle && !isQuietNarrow && bedEnv < 0.58
+        && melodyRatio > 1.38 && normFlux > 0.25
+        && rawHigh >= rawMid * 0.28 && rawSubBass < rawMid * 1.15
+        && (af.time - lastOnsetAt) >= 0.22;
+      const isBassAccent = !isPureIdle && !isQuietNarrow && bedEnv < 0.62
+        && subRatio > 1.42 && rawSubBass >= Math.max(0.012, songRef * 0.26)
+        && rawSubBass > rawHigh * 1.45
+        && (af.time - lastOnsetAt) >= 0.20;
+      const isGeneralOnset = isQuietPeakHit || (!isPureIdle && onsetReady
+        && (melodyRatio > 1.15 || totalRatio > 1.16 || normFlux > 0.18)
+        && (rawMelody >= 0.004 || peakBinVal >= 0.015));
+
+      if (isClapAccent) {
+        seg2Idx = ((af.time - lastSeg2At) > 1.40) ? 0 : (seg2Idx ^ 1);
+        lastSeg2At = af.time;
+        lastOnsetAt = af.time;
+        segPulseEnv = 1.0;
+        segHoldMode = 'SEG2';
+        segHoldTimer = 0.44;
+        segFastDecay = true;
+      } else if (isBassAccent && !isSlam) {
+        seg3Idx = ((af.time - lastSeg3At) > 1.20) ? 0 : ((seg3Idx + 1) % 3);
+        lastSeg3At = af.time;
+        lastOnsetAt = af.time;
+        segPulseEnv = 1.0;
+        segHoldMode = 'SEG3';
+        segHoldTimer = 0.45;
+        segFastDecay = false;
+      } else if (isGeneralOnset) {
+        lastOnsetAt = af.time;
+        if (isQuietNarrow || flowMix < 0.5) {
+          stepTarget = Math.floor(stepTarget + 1.0001);
+        } else {
+          stepTarget += 0.35;
+        }
+        stepHitEnv = 1.0;
+      }
+
+      segHoldTimer = Math.max(0, segHoldTimer - dt);
+      if (segHoldTimer <= 0) {
+        segHoldMode = 'NONE';
+        segFastDecay = false;
+      }
+      segPulseEnv = ema(segPulseEnv, 0, dt, 0.03, segFastDecay ? 0.18 : 0.24);
+      stepHitEnv = ema(stepHitEnv, 0, dt, 0.03, 0.30);
+
+      if (!isPureIdle && flowMix >= 0.5 && segHoldMode === 'NONE') {
+        stepTarget += dt * LOGICAL_COUNT * (0.22 + af.rms * 0.14) * ((flowMix - 0.5) * 2);
+      }
+      if (!isPureIdle) {
+        stepPosUnwrapped = ema(stepPosUnwrapped, stepTarget, dt, 0.055, 0.055);
+      }
+
+      let desiredMode = 'STEP_LR';
+      if (!isPureIdle) {
+        if (segHoldMode === 'SEG2') desiredMode = 'SEG2';
+        else if (segHoldMode === 'SEG3') desiredMode = 'SEG3';
+      }
+      activeChoreoMode = desiredMode;
+      const pBlend = 1 - Math.exp(-dt / 0.08);
+      patW.STEP_LR += ((desiredMode === 'STEP_LR' ? 1 : 0) - patW.STEP_LR) * pBlend;
+      patW.SEG2 += ((desiredMode === 'SEG2' ? 1 : 0) - patW.SEG2) * pBlend;
+      patW.SEG3 += ((desiredMode === 'SEG3' ? 1 : 0) - patW.SEG3) * pBlend;
+      const pSum = patW.STEP_LR + patW.SEG2 + patW.SEG3;
+      if (pSum > 0) {
+        patW.STEP_LR /= pSum;
+        patW.SEG2 /= pSum;
+        patW.SEG3 /= pSum;
+      }
+
+      // Layer 4: Perceptual 3-Tier OLED Contrast (0.03 hollow / 0.17 half-lit / 0.85 full-lit peak)
+      const stepPos = ((stepPosUnwrapped % LOGICAL_COUNT) + LOGICAL_COUNT) % LOGICAL_COUNT;
+      const halfW = Math.max(0.85, LOGICAL_COUNT * 0.085) * (1 - flowMix) + Math.max(1.2, LOGICAL_COUNT * 0.20) * flowMix;
+      const stepFloorGain = 0.32 + 0.68 * flowMix;
+      const grooveFloor = 0.03 + 0.14 * bedEnv;
+      const riserFloor = 0.03 + 0.82 * riserVis;
+      const baseFloorRaw = Math.max(grooveFloor, riserFloor);
+      const slamDip = (slamHoldTimer <= 0 && slamDarkTimer > 0) ? 1 : 0;
+      const contrastSuppress = clamp(patW.SEG2 * 0.92 + patW.SEG3 * 0.92 + slamBurstEnv * 0.95 + (slamDarkTimer > 0 ? 0.95 : 0), 0, 1);
+      const floorVal = 0.03 + (baseFloorRaw - 0.03) * (1 - contrastSuppress);
+      const ceilDrive = Math.max(phraseAmp, 0.78 * (1 - bedEnv) * (1 - riserEnv));
+      const ceilVal = clamp(0.03 + 0.82 * ceilDrive, 0.28, 0.85);
+      const tauAtk = (slamEnv > 0.35 || segFastDecay) ? 0.038 : 0.065;
+      const tauDec = (segFastDecay || slamDarkTimer > 0) ? 0.085 : (slamBurstEnv > 0.25 ? 0.12 : 0.20);
+
+      for (let b = 0; b < BLOCK_COUNT; b++) {
+        const [lo, hi] = blockBandRanges[b];
+        let bandSum = 0;
+        for (let i = lo; i < hi; i++) {
+          bandSum += clamp(spectrum[i] * sens, 0, 1.3);
+        }
+        const rawBand = bandSum / Math.max(1, hi - lo);
+        blockBandAvg[b] = ema(blockBandAvg[b], rawBand, dt, 0.55, 1.40);
+        const bandRatio = rawBand / Math.max(0.012, blockBandAvg[b]);
+        const accentTgt = (!isPureIdle && bandRatio > 1.32 && rawBand >= 0.010)
+          ? clamp((bandRatio - 1.25) * 0.9, 0, 1)
+          : 0;
+        blockAccent[b] = ema(blockAccent[b], accentTgt, dt, 0.10, 0.36);
+
+        const lIdx = LOGICAL_IDX[b];
+        let dStep = Math.abs(lIdx - stepPos);
+        if (dStep > LOGICAL_COUNT * 0.5) dStep = LOGICAL_COUNT - dStep;
+        const waveBump = Math.cos(clamp(dStep / halfW, 0, 1) * Math.PI * 0.5);
+        const stepVal = Math.pow(waveBump, 1.35) * Math.max(stepFloorGain, stepHitEnv);
+
+        const seg2Group = b < 4 ? 0 : 1;
+        const seg2Val = (seg2Group === seg2Idx) ? segPulseEnv : 0.0;
+        const seg3Group = b < 4 ? 0 : (b < 8 ? 1 : 2);
+        const seg3Val = (seg3Group === seg3Idx) ? segPulseEnv : 0.0;
+
+        const patVal = patW.STEP_LR * stepVal
+          + patW.SEG2 * seg2Val
+          + patW.SEG3 * seg3Val;
+
+        const patGain = 1 - slamDip * 0.92;
+        let levelTgt = isPureIdle
+          ? 0.03
+          : clamp(floorVal + Math.max(0, ceilVal - floorVal) * patVal * patGain + 0.03 * blockAccent[b] * patGain, 0.03, 0.85);
+        if (!isPureIdle && slamEnv > 0.01) {
+          levelTgt = Math.max(levelTgt, 0.03 + 0.82 * slamEnv);
+        }
+        blockLevel[b] = ema(blockLevel[b], levelTgt, dt, tauAtk, tauDec);
+        blockKick[b] = ema(blockKick[b], blockAccent[b] * audioWeight, dt, 0.09, 0.36);
+      }
+
+      const melodyEnergy = isPureIdle ? 0 : clamp(normMid * 0.62 + normHigh * 0.52, 0, 1);
+      const pitchShift = clamp((normHigh - normBass) * 0.14, -0.08, 0.12);
+
+      if (cfg.showRipples && !isPureIdle && melodyEnergy > 0.24 && (melodyRatio > 1.16 || melodyEnergy > 0.52) && (af.time - lastRippleAt) > 0.32 && ripples.length < 8) {
+        lastRippleAt = af.time;
+        const rings = melodyEnergy >= 0.68 ? 3 : (melodyEnergy >= 0.42 ? 2 : 1);
+        const maxRFrac = 0.065 + melodyEnergy * 0.075;
+        const minDim = Math.min(cw, ch);
+        const maxRPx = maxRFrac * minDim;
+        const edgePadX = clamp(Math.max(cw * 0.05, maxRPx * 0.60) / cw, 0.05, 0.14);
+        const edgePadY = clamp(Math.max(ch * 0.06, maxRPx * 0.60) / ch, 0.06, 0.16);
+        const g = baseGeom;
+        const haloClearPx = (g ? Math.max(22, g.u * 0.40) : 28) + maxRPx * 0.78;
+        const exX0 = g ? (g.ox - haloClearPx) / cw : 0.20;
+        const exX1 = g ? (g.ox + g.w + haloClearPx) / cw : 0.80;
+        const exY0 = g ? (g.oy - haloClearPx) / ch : 0.35;
+        const exY1 = g ? (g.oy + g.h + haloClearPx) / ch : 0.65;
+
+        const pitchNorm = clamp(Math.log(melodyPeakBin / 14) / Math.log(127 / 14), 0, 1);
+        const hiShare = normHigh / Math.max(0.02, normMid + normHigh);
+        const jitterX = (pitchNorm - 0.5) * 0.05;
+        const jitterY = (hiShare - 0.5) * 0.05;
+
+        let chosenX = -1, chosenY = -1;
+        for (let attempt = 0; attempt < 24; attempt++) {
+          rippleSeq++;
+          const u = ((0.5 + rippleSeq * R2_A1 + jitterX) % 1 + 1) % 1;
+          const v = ((0.5 + rippleSeq * R2_A2 + jitterY) % 1 + 1) % 1;
+          const candX = edgePadX + u * (1 - 2 * edgePadX);
+          const candY = edgePadY + v * (1 - 2 * edgePadY);
+          if (candX > exX0 && candX < exX1 && candY > exY0 && candY < exY1) continue;
+
+          if (attempt < 14) {
+            let tooClose = false;
+            for (let i = 0; i < ripples.length; i++) {
+              const dx = candX - ripples[i].rx;
+              const dy = candY - ripples[i].ry;
+              if (dx * dx + dy * dy < 0.022) { tooClose = true; break; }
+            }
+            if (tooClose) continue;
+          }
+          chosenX = candX;
+          chosenY = candY;
+          break;
+        }
+        if (chosenX < 0) {
+          rippleSeq++;
+          const u = ((0.5 + rippleSeq * R2_A1) % 1 + 1) % 1;
+          chosenX = edgePadX + u * (1 - 2 * edgePadX);
+          const topMid = Math.max(edgePadY, exY0 * 0.5);
+          const botMid = Math.min(1 - edgePadY, 1 - (1 - exY1) * 0.5);
+          chosenY = (rippleSeq % 2 === 0) ? topMid : botMid;
+        }
+
+        ripples.push({
+          rx: chosenX, ry: chosenY, age: 0, dur: 1.40 + rings * 0.14,
+          maxRFrac, rings, hueShift: pitchShift
+        });
+      }
+
+      for (let i = ripples.length - 1; i >= 0; i--) {
+        ripples[i].age += dt;
+        if (ripples[i].age >= ripples[i].dur) ripples.splice(i, 1);
+      }
+      for (let i = shockwaves.length - 1; i >= 0; i--) {
+        shockwaves[i].age += dt;
+        if (shockwaves[i].age >= shockwaves[i].dur) shockwaves.splice(i, 1);
+      }
+
+      af.breathPhase = (((af.time % 9.0) + 9.0) % 9.0) / 9.0;
+      const rainbowSpeed = isPureIdle ? (1 / 3.2) : (1 / 3.2 + af.rms * 0.16 + af.mid * 0.08);
+      af.rainbowPhase = (af.rainbowPhase + dt * rainbowSpeed) % 1000;
+      af.chasePhase = (af.chasePhase + dt * (0.38 + af.high * 0.55)) % 1000;
+
+      // 6-tier slow edge flow with hysteresis (decoupled from presence gate & kick spike)
+      const tierTgt = isPureIdle ? 0 : clamp(af.rms * 0.55 + af.bass * 0.45, 0, 1);
+      tierEnergy = ema(tierEnergy, tierTgt, dt, 0.15, 0.35);
+      while (af.edgeTier < 5 && tierEnergy >= EDGE_TIER_UP[af.edgeTier] + EDGE_TIER_HYST) af.edgeTier++;
+      while (af.edgeTier > 0 && tierEnergy < EDGE_TIER_UP[af.edgeTier - 1] - EDGE_TIER_HYST) af.edgeTier--;
+      af.edgeSpeed = ema(af.edgeSpeed, EDGE_TIER_SPEEDS[af.edgeTier], dt, 0.18, 0.25);
+      if (!isPureIdle) {
+        af.edgePhase = (af.edgePhase + dt * af.edgeSpeed) % 1000;
+      }
+
+      const targetEdgeAlpha = (cfg.showEdgeGlow && !isPureIdle) ? 1 : 0;
+      af.edgeAlpha = ema(af.edgeAlpha, targetEdgeAlpha, dt, 0.45, 0.55);
+      if (af.edgeAlpha < 0.012 && targetEdgeAlpha === 0) af.edgeAlpha = 0;
+    }
+
+    // =========================================================================
+    // 4. Unified Frosted Rainbow Audio Stage Rendering
+    // =========================================================================
+    function getVibrancyProfile(vib) {
+      const v = clamp(vib, 0, 100);
+      if (v <= 30) {
+        const t = v / 30;
+        return {
+          satFill: 0.34 + (0.48 - 0.34) * t,
+          valFill: 0.98 + (0.96 - 0.98) * t,
+          frostScale: 1.18 + (1.00 - 1.18) * t,
+          satBorder: 0.50 + (0.64 - 0.50) * t,
+          satGlow: 0.52 + (0.66 - 0.52) * t,
+          rimWhite: 0.88 + (0.85 - 0.88) * t
+        };
+      }
+      const t = (v - 30) / 70;
+      return {
+        satFill: 0.48 + (0.94 - 0.48) * t,
+        valFill: 0.96 + (0.94 - 0.96) * t,
+        frostScale: 1.00 + (0.12 - 1.00) * t,
+        satBorder: 0.64 + (0.98 - 0.64) * t,
+        satGlow: 0.66 + (0.98 - 0.66) * t,
+        rimWhite: 0.85 + (0.42 - 0.85) * t
+      };
+    }
+
+    function rebuildSchemeLuts(st, vib) {
+      const prof = getVibrancyProfile(vib);
+      const lut = st.schemeLuts[0];
+      for (let i = 0; i < 1024; i++) {
+        const [r, g, b] = hsvToRgb(mapSchemeHue(i / 1024), prof.satFill, prof.valFill);
+        lut[i * 3] = r;
+        lut[i * 3 + 1] = g;
+        lut[i * 3 + 2] = b;
+      }
+      const nPix = FROST_W * FROST_H;
+      for (let i = 0; i < nPix; i++) {
+        const cGlow = st.centerGlowBuf[i];
+        const iCore = st.innerCoreBuf[i];
+        const frostMix = clamp((0.20 + 0.22 * cGlow + 0.12 * iCore) * prof.frostScale, 0, 0.96);
+        const depth = 0.90 + 0.10 * iCore;
+        st.invMixDepthBuf[i] = (1 - frostMix) * depth;
+        st.whiteRGDepthBuf[i] = 248 * frostMix * depth;
+        st.whiteBDepthBuf[i] = 255 * frostMix * depth;
+      }
+      st.lastVibrancy = vib;
+    }
+
+    // =========================================================================
+    // 4A. Background Two-Piece Set: MusicAudioGlow Edges + Thin Line Ripples
+    // =========================================================================
+    let edgeState = null;
+
+    function initEdgeGlowState() {
+      const EW = 128, ED = 36;
+      const makeMask = (w, h, horizontal, flip) => {
+        const c = document.createElement('canvas');
+        c.width = w; c.height = h;
+        const g = c.getContext('2d');
+        const grad = horizontal
+          ? g.createLinearGradient(0, flip ? h : 0, 0, flip ? 0 : h)
+          : g.createLinearGradient(flip ? w : 0, 0, flip ? 0 : w, 0);
+        for (let i = 0; i <= 8; i++) {
+          const t = i / 8;
+          const a = i === 8 ? 0 : Math.exp(-((t * 2.4) ** 2));
+          grad.addColorStop(t, `rgba(255,255,255,${a.toFixed(4)})`);
+        }
+        g.fillStyle = grad;
+        g.fillRect(0, 0, w, h);
+        return c;
+      };
+      const edgeH = document.createElement('canvas');
+      edgeH.width = EW; edgeH.height = ED;
+      const edgeV = document.createElement('canvas');
+      edgeV.width = ED; edgeV.height = EW;
+      edgeState = {
+        EW, ED,
+        edgeH, edgeHCtx: edgeH.getContext('2d'),
+        edgeV, edgeVCtx: edgeV.getContext('2d'),
+        maskTop: makeMask(EW, ED, true, false),
+        maskBot: makeMask(EW, ED, true, true),
+        maskLeft: makeMask(ED, EW, false, false),
+        maskRight: makeMask(ED, EW, false, true)
+      };
+    }
+
+    function drawMusicAudioGlowEdges() {
+      if (af.edgeAlpha <= 0.012 || !cfg.showEdgeGlow) return;
+      if (!edgeState) initEdgeGlowState();
+      const es = edgeState;
+      const prof = getVibrancyProfile(cfg.vibrancy);
+      const depthFrac = 0.034 + 0.010 * af.edgeBassEnv;
+      const bloomDepth = Math.max(24, Math.round(Math.min(cw, ch) * depthFrac));
+
+      const colStr = (offset) => {
+        const [r, g, b] = hsvToRgb(mapSchemeHue(af.edgePhase + offset), prof.satBorder, 0.98);
+        return `rgb(${r},${g},${b})`;
+      };
+      const CA = colStr(0.00);
+      const Mid1 = colStr(0.25);
+      const CB = colStr(0.50);
+      const Mid2 = colStr(0.75);
+
+      const renderStrip = (sCtx, mask, w, h, vertical, c0, cMid, c1, alphaGain) => {
+        sCtx.globalCompositeOperation = 'source-over';
+        sCtx.clearRect(0, 0, w, h);
+        const grad = vertical
+          ? sCtx.createLinearGradient(0, 0, 0, h)
+          : sCtx.createLinearGradient(0, 0, w, 0);
+        grad.addColorStop(0.0, c0);
+        grad.addColorStop(0.5, cMid);
+        grad.addColorStop(1.0, c1);
+        sCtx.globalAlpha = alphaGain;
+        sCtx.fillStyle = grad;
+        sCtx.fillRect(0, 0, w, h);
+        sCtx.globalAlpha = 1;
+        sCtx.globalCompositeOperation = 'destination-in';
+        sCtx.drawImage(mask, 0, 0);
+        sCtx.globalCompositeOperation = 'destination-over';
+        sCtx.fillStyle = '#000000';
+        sCtx.fillRect(0, 0, w, h);
+        sCtx.globalCompositeOperation = 'source-over';
+      };
+
+      const gain = clamp(af.edgeAlpha * (0.66 + 0.04 * af.edgeBassEnv), 0, 0.72);
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighten';
+      ctx.globalAlpha = 1;
+
+      renderStrip(es.edgeHCtx, es.maskTop, es.EW, es.ED, false, CA, Mid1, CB, gain);
+      ctx.drawImage(es.edgeH, 0, 0, cw, bloomDepth);
+
+      renderStrip(es.edgeHCtx, es.maskBot, es.EW, es.ED, false, CB, Mid2, CA, gain);
+      ctx.drawImage(es.edgeH, 0, ch - bloomDepth, cw, bloomDepth);
+
+      renderStrip(es.edgeVCtx, es.maskLeft, es.ED, es.EW, true, CA, Mid1, CB, gain);
+      ctx.drawImage(es.edgeV, 0, 0, bloomDepth, ch);
+
+      renderStrip(es.edgeVCtx, es.maskRight, es.ED, es.EW, true, CB, Mid2, CA, gain);
+      ctx.drawImage(es.edgeV, cw - bloomDepth, 0, bloomDepth, ch);
+
+      ctx.restore();
+    }
+
+    function drawBackgroundRipples() {
+      if (ripples.length === 0 || !cfg.showRipples) return;
+      const prof = getVibrancyProfile(cfg.vibrancy);
+      const huePhase = (af.energyState === 'IDLE') ? (af.breathPhase * 3.0) : af.rainbowPhase;
+      const minDim = Math.min(cw, ch);
+
+      ctx.save();
+      for (const r of ripples) {
+        const cxR = r.rx * cw;
+        const cyR = r.ry * ch;
+        const [rr, gg, bb] = hsvToRgb(mapSchemeHue(0.85 * r.rx + 0.12 * r.ry + r.hueShift - huePhase), prof.satBorder, 0.98);
+        ctx.strokeStyle = `rgb(${rr},${gg},${bb})`;
+
+        for (let k = 0; k < r.rings; k++) {
+          const delay = k * 0.14;
+          const ringDur = Math.max(0.4, r.dur - delay);
+          const elapsed = r.age - delay;
+          if (elapsed <= 0 || elapsed >= ringDur) continue;
+
+          const tk = clamp(elapsed / ringDur, 0, 1);
+          const fadeIn = clamp(elapsed / 0.08, 0, 1);
+          const radius = r.maxRFrac * minDim * (0.10 + 0.90 * (1 - Math.pow(1 - tk, 2.2)));
+          const layerGain = k === 0 ? 1.0 : (k === 1 ? 0.72 : 0.48);
+          const alpha = fadeIn * Math.pow(1 - tk, 2.0) * 0.34 * layerGain;
+          if (alpha <= 0.008) continue;
+
+          ctx.lineWidth = k === 0 ? 1.45 : (k === 1 ? 1.15 : 0.9);
+          ctx.globalAlpha = alpha;
+          ctx.beginPath();
+          ctx.arc(cxR, cyR, radius, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
+
+    function drawBassShockwaves(geom, huePhase, prof) {
+      if (shockwaves.length === 0) return;
+      const grad = makeRainbowGradient(ctx, geom, huePhase, prof.satBorder, 0.98, 0.0, 8);
+      const baseLw = Math.max(1.0, geom.u * 0.020);
+      ctx.save();
+      ctx.strokeStyle = grad;
+      ctx.lineJoin = 'round';
+      for (const sw of shockwaves) {
+        const t = clamp(sw.age / sw.dur, 0, 1);
+        const fadeIn = clamp(sw.age / 0.06, 0, 1);
+        const s = 1 + 0.20 * (1 - Math.pow(1 - t, 2.2));
+        const alpha = fadeIn * Math.pow(1 - t, 1.8) * (0.16 + 0.18 * sw.strength);
+        if (alpha <= 0.008) continue;
+        ctx.save();
+        ctx.translate(geom.cx, geom.cy);
+        ctx.scale(s, s);
+        ctx.translate(-geom.cx, -geom.cy);
+        ctx.globalAlpha = alpha;
+        ctx.lineWidth = baseLw * (1 - 0.35 * t);
+        for (let b = 0; b < BLOCK_COUNT; b++) ctx.stroke(geom.shapes[b]);
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+
+    // =========================================================================
+    // 4B. Unified Frosted Rainbow Engine (Path2D Generalized)
+    // =========================================================================
+    const FROST_W = 256;
+    const FROST_H = 26;
+    let frostState = null;
+
+    const isLittleEndian = (() => {
+      const b = new ArrayBuffer(4);
+      new DataView(b).setUint32(0, 0x0a0b0c0d, true);
+      return new Uint8Array(b)[0] === 0x0d;
+    })();
+
+    function hsvToRgb(h, s, v) {
+      const hue = ((h % 1) + 1) % 1;
+      const sector = hue * 6;
+      const i = Math.floor(sector);
+      const f = sector - i;
+      const p = v * (1 - s);
+      const q = v * (1 - s * f);
+      const t = v * (1 - s * (1 - f));
+      let r = 0, g = 0, b = 0;
+      switch (i % 6) {
+        case 0: r = v; g = t; b = p; break;
+        case 1: r = q; g = v; b = p; break;
+        case 2: r = p; g = v; b = t; break;
+        case 3: r = p; g = q; b = v; break;
+        case 4: r = t; g = p; b = v; break;
+        case 5: r = v; g = p; b = q; break;
+      }
+      return [Math.round(r * 255), Math.round(g * 255), Math.round(b * 255)];
+    }
+
+    function frostedFillLevel(tLocal) {
+      const t = ((tLocal % 1) + 1) % 1;
+      if (t < 0.30 || t >= 0.94) return 1.0;
+      if (t < 0.50) return 0.5 * (1 + Math.cos(Math.PI * (t - 0.30) / 0.20));
+      if (t < 0.74) return 0.0;
+      return 0.5 * (1 - Math.cos(Math.PI * (t - 0.74) / 0.20));
+    }
+
+    function makeRainbowGradient(targetCtx, geom, huePhase, sat, val, whiteMix = 0, stops = 16) {
+      const gx = 0.85 / geom.w;
+      const gy = 0.12 / geom.h;
+      const g2 = gx * gx + gy * gy;
+      const uMax = 0.97;
+      const dx = (uMax * gx) / g2;
+      const dy = (uMax * gy) / g2;
+      const grad = targetCtx.createLinearGradient(geom.ox, geom.oy, geom.ox + dx, geom.oy + dy);
+      for (let i = 0; i <= stops; i++) {
+        const t = i / stops;
+        const hue = mapSchemeHue(t * uMax - huePhase);
+        const [rr, gg, bb] = hsvToRgb(hue, sat, val);
+        const r = Math.round(rr * (1 - whiteMix) + 255 * whiteMix);
+        const g = Math.round(gg * (1 - whiteMix) + 255 * whiteMix);
+        const b = Math.round(bb * (1 - whiteMix) + 255 * whiteMix);
+        grad.addColorStop(t, `rgb(${r},${g},${b})`);
+      }
+      return grad;
+    }
+
+    function initFrostedRainbowEngine() {
+      const fillCanvas = document.createElement('canvas');
+      fillCanvas.width = FROST_W;
+      fillCanvas.height = FROST_H;
+      const fillCtx = fillCanvas.getContext('2d');
+      const fillImg = fillCtx.createImageData(FROST_W, FROST_H);
+      const fillU32 = new Uint32Array(fillImg.data.buffer);
+
+      const schemeLuts = [new Uint8ClampedArray(1024 * 3)];
+
+      const nPix = FROST_W * FROST_H;
+      const centerGlowBuf = new Float32Array(nPix);
+      const hueBaseIdxBuf = new Int32Array(nPix);
+      for (let y = 0; y < FROST_H; y++) {
+        const ny = y / (FROST_H - 1);
+        for (let x = 0; x < FROST_W; x++) {
+          const nx = x / (FROST_W - 1);
+          const idx = y * FROST_W + x;
+          const dx = (nx - 0.48) * 1.40;
+          const dy = (ny - 0.50) * 1.35;
+          centerGlowBuf[idx] = Math.exp(-(dx * dx + dy * dy));
+          hueBaseIdxBuf[idx] = Math.floor((0.85 * nx + 0.12 * ny) * 1024);
+        }
+      }
+
+      const localMat = new DOMMatrix().scale(FROST_W / LOGO_VB_W, FROST_H / LOGO_VB_H);
+      const localPaths = basePaths.map(bp => {
+        const p = new Path2D();
+        p.addPath(bp, localMat);
+        return p;
+      });
+
+      const idCanvas = document.createElement('canvas');
+      idCanvas.width = FROST_W;
+      idCanvas.height = FROST_H;
+      const idCtx = idCanvas.getContext('2d');
+      const blockIdBuf = new Uint8Array(nPix);
+      blockIdBuf.fill(255);
+
+      const sumX = new Float64Array(BLOCK_COUNT);
+      const sumY = new Float64Array(BLOCK_COUNT);
+      const cnt = new Uint32Array(BLOCK_COUNT);
+      const minX = new Int32Array(BLOCK_COUNT).fill(FROST_W);
+      const minY = new Int32Array(BLOCK_COUNT).fill(FROST_H);
+      const maxX = new Int32Array(BLOCK_COUNT).fill(0);
+      const maxY = new Int32Array(BLOCK_COUNT).fill(0);
+
+      for (let b = 0; b < BLOCK_COUNT; b++) {
+        idCtx.clearRect(0, 0, FROST_W, FROST_H);
+        idCtx.fillStyle = '#ffffff';
+        idCtx.fill(localPaths[b], 'evenodd');
+        const pix = idCtx.getImageData(0, 0, FROST_W, FROST_H).data;
+        for (let y = 0; y < FROST_H; y++) {
+          const row = y * FROST_W;
+          for (let x = 0; x < FROST_W; x++) {
+            const idx = row + x;
+            if (pix[idx * 4 + 3] >= 128) {
+              blockIdBuf[idx] = b;
+              sumX[b] += x + 0.5;
+              sumY[b] += y + 0.5;
+              cnt[b]++;
+              if (x < minX[b]) minX[b] = x;
+              if (x > maxX[b]) maxX[b] = x;
+              if (y < minY[b]) minY[b] = y;
+              if (y > maxY[b]) maxY[b] = y;
+            }
+          }
+        }
+      }
+
+      normCentroids = [];
+      normBBoxes = [];
+      for (let b = 0; b < BLOCK_COUNT; b++) {
+        normCentroids.push(cnt[b] > 0
+          ? [sumX[b] / cnt[b] / FROST_W, sumY[b] / cnt[b] / FROST_H]
+          : [(b + 0.5) / BLOCK_COUNT, 0.5]);
+        normBBoxes.push(cnt[b] > 0
+          ? [minX[b] / FROST_W, minY[b] / FROST_H, (maxX[b] + 1) / FROST_W, (maxY[b] + 1) / FROST_H]
+          : [0, 0, 1, 1]);
+      }
+
+      let tmpBuf = new Uint8Array(nPix);
+      for (let pass = 0; pass < 5; pass++) {
+        tmpBuf.set(blockIdBuf);
+        for (let y = 0; y < FROST_H; y++) {
+          const row = y * FROST_W;
+          for (let x = 0; x < FROST_W; x++) {
+            const idx = row + x;
+            if (blockIdBuf[idx] !== 255) continue;
+            if (x > 0 && blockIdBuf[idx - 1] !== 255) tmpBuf[idx] = blockIdBuf[idx - 1];
+            else if (x < FROST_W - 1 && blockIdBuf[idx + 1] !== 255) tmpBuf[idx] = blockIdBuf[idx + 1];
+            else if (y > 0 && blockIdBuf[idx - FROST_W] !== 255) tmpBuf[idx] = blockIdBuf[idx - FROST_W];
+            else if (y < FROST_H - 1 && blockIdBuf[idx + FROST_W] !== 255) tmpBuf[idx] = blockIdBuf[idx + FROST_W];
+          }
+        }
+        blockIdBuf.set(tmpBuf);
+      }
+      for (let y = 0; y < FROST_H; y++) {
+        const row = y * FROST_W;
+        for (let x = 0; x < FROST_W; x++) {
+          const idx = row + x;
+          if (blockIdBuf[idx] === 255) {
+            blockIdBuf[idx] = Math.min(BLOCK_COUNT - 1, Math.floor((x / FROST_W) * BLOCK_COUNT));
+          }
+        }
+      }
+
+      // Precompute inner_core distance mask via inset + Gaussian blur (init-time only)
+      const maskCanvas = document.createElement('canvas');
+      maskCanvas.width = FROST_W;
+      maskCanvas.height = FROST_H;
+      const mCtx = maskCanvas.getContext('2d');
+      mCtx.fillStyle = '#000000';
+      mCtx.fillRect(0, 0, FROST_W, FROST_H);
+      mCtx.fillStyle = '#ffffff';
+      for (let b = 0; b < BLOCK_COUNT; b++) mCtx.fill(localPaths[b], 'evenodd');
+      mCtx.strokeStyle = '#000000';
+      mCtx.lineWidth = FROST_H * 0.050;
+      mCtx.lineJoin = 'round';
+      for (let b = 0; b < BLOCK_COUNT; b++) mCtx.stroke(localPaths[b]);
+
+      const blurCanvas = document.createElement('canvas');
+      blurCanvas.width = FROST_W;
+      blurCanvas.height = FROST_H;
+      const bCtx = blurCanvas.getContext('2d');
+      bCtx.fillStyle = '#000000';
+      bCtx.fillRect(0, 0, FROST_W, FROST_H);
+      bCtx.filter = 'blur(1.2px)';
+      bCtx.drawImage(maskCanvas, 0, 0);
+      bCtx.filter = 'none';
+
+      const blurData = bCtx.getImageData(0, 0, FROST_W, FROST_H).data;
+      const innerCoreBuf = new Float32Array(nPix);
+      for (let i = 0; i < nPix; i++) {
+        innerCoreBuf[i] = blurData[i * 4] / 255;
+      }
+
+      const glowMaskCanvas = document.createElement('canvas');
+      const glowMaskCtx = glowMaskCanvas.getContext('2d');
+      const glowColorCanvas = document.createElement('canvas');
+      const glowColorCtx = glowColorCanvas.getContext('2d');
+
+      frostState = {
+        fillCanvas,
+        fillCtx,
+        fillImg,
+        fillU32,
+        schemeLuts,
+        lastVibrancy: -1,
+        centerGlowBuf,
+        innerCoreBuf,
+        blockIdBuf,
+        hueBaseIdxBuf,
+        invMixDepthBuf: new Float32Array(nPix),
+        whiteRGDepthBuf: new Float32Array(nPix),
+        whiteBDepthBuf: new Float32Array(nPix),
+        fillRow: new Float32Array(FROST_W),
+        blockVis: new Float32Array(BLOCK_COUNT),
+        glowMaskCanvas,
+        glowMaskCtx,
+        glowColorCanvas,
+        glowColorCtx,
+        glowPad: 0,
+        glowFullW: 0,
+        glowFullH: 0,
+        glowW: 0,
+        glowH: 0
+      };
+      rebuildSchemeLuts(frostState, cfg.vibrancy);
+    }
+
+    function bakeGlowMask(geom) {
+      const st = frostState;
+      const GLOW_SCALE = 1 / 3;
+      const pad = Math.ceil(Math.max(28, geom.u * 0.65));
+      const fullW = Math.ceil(geom.w) + pad * 2;
+      const fullH = Math.ceil(geom.h) + pad * 2;
+      const sw = Math.max(32, Math.round(fullW * GLOW_SCALE));
+      const sh = Math.max(24, Math.round(fullH * GLOW_SCALE));
+
+      st.glowMaskCanvas.width = sw;
+      st.glowMaskCanvas.height = sh;
+      st.glowColorCanvas.width = sw;
+      st.glowColorCanvas.height = sh;
+
+      const mCtx = st.glowMaskCtx;
+      const sxScale = sw / fullW;
+      const syScale = sh / fullH;
+      mCtx.setTransform(1, 0, 0, 1, 0, 0);
+      mCtx.filter = 'none';
+      mCtx.clearRect(0, 0, sw, sh);
+      mCtx.setTransform(sxScale, 0, 0, syScale, (pad - geom.ox) * sxScale, (pad - geom.oy) * syScale);
+      mCtx.strokeStyle = '#ffffff';
+      mCtx.lineJoin = 'round';
+
+      mCtx.filter = `blur(${Math.max(1.5, geom.u * 0.17 * sxScale).toFixed(1)}px)`;
+      mCtx.lineWidth = Math.max(3.2, geom.u * 0.075);
+      mCtx.globalAlpha = 0.85;
+      for (let b = 0; b < BLOCK_COUNT; b++) mCtx.stroke(geom.shapes[b]);
+
+      mCtx.filter = `blur(${Math.max(0.8, geom.u * 0.075 * sxScale).toFixed(1)}px)`;
+      mCtx.lineWidth = Math.max(2.0, geom.u * 0.048);
+      mCtx.globalAlpha = 0.65;
+      for (let b = 0; b < BLOCK_COUNT; b++) mCtx.stroke(geom.shapes[b]);
+
+      mCtx.filter = 'none';
+      mCtx.globalAlpha = 1;
+      mCtx.setTransform(1, 0, 0, 1, 0, 0);
+
+      st.glowPad = pad;
+      st.glowFullW = fullW;
+      st.glowFullH = fullH;
+      st.glowW = sw;
+      st.glowH = sh;
+    }
+
+    function rebuildScreenAssets() {
+      const cx = cw * 0.5;
+      const cy = ch * 0.5;
+      const logoW = cw * (cfg.logoScale / 100);
+      baseGeom = buildLogoGeometry(cx, cy, logoW);
+      bakeGlowMask(baseGeom);
+    }
+
+    function withBlockKick(targetCtx, geom, b, fn) {
+      const s = 1 + blockKick[b] * 0.020;
+      targetCtx.save();
+      if (s > 1.0005) {
+        const [cx, cy] = geom.centroids[b];
+        targetCtx.translate(cx, cy);
+        targetCtx.scale(s, s);
+        targetCtx.translate(-cx, -cy);
+      }
+      fn();
+      targetCtx.restore();
+    }
+
+    function drawFrostedStageLogo(geom, pulse) {
+      const st = frostState;
+      if (cfg.vibrancy !== st.lastVibrancy) rebuildSchemeLuts(st, cfg.vibrancy);
+      const prof = getVibrancyProfile(cfg.vibrancy);
+
+      const audioWeight = 1 - idleWeight;
+      const huePhase = (af.energyState === 'IDLE') ? (af.breathPhase * 3.0) : af.rainbowPhase;
+
+      // Pass 1: Pre-Baked Outer Rainbow Glow + Anti-Strobe Soft Halo Breath (0 per-frame blur)
+      const gc = st.glowColorCtx;
+      const gw = st.glowW, gh = st.glowH;
+      const sxScale = gw / st.glowFullW;
+      const syScale = gh / st.glowFullH;
+      gc.setTransform(1, 0, 0, 1, 0, 0);
+      gc.globalCompositeOperation = 'source-over';
+      gc.clearRect(0, 0, gw, gh);
+      gc.drawImage(st.glowMaskCanvas, 0, 0);
+      gc.globalCompositeOperation = 'source-in';
+      gc.fillStyle = makeRainbowGradient(
+        gc,
+        { ox: st.glowPad * sxScale, oy: st.glowPad * syScale, w: geom.w * sxScale, h: geom.h * syScale },
+        huePhase, prof.satGlow, 0.96, 0.0, 8
+      );
+      gc.fillRect(0, 0, gw, gh);
+      gc.globalCompositeOperation = 'source-over';
+
+      const haloScale = pulse * (1 + audioWeight * af.bassHaloEnv * 0.05);
+      const haloAlpha = clamp(0.56 + audioWeight * (0.11 * af.bass + 0.07 * af.bassHaloEnv), 0, 0.74);
+      const drawW = st.glowFullW * haloScale;
+      const drawH = st.glowFullH * haloScale;
+      const drawX = (geom.ox - st.glowPad - geom.cx) * haloScale + geom.cx;
+      const drawY = (geom.oy - st.glowPad - geom.cy) * haloScale + geom.cy;
+      ctx.save();
+      ctx.globalAlpha = haloAlpha;
+      ctx.drawImage(st.glowColorCanvas, drawX, drawY, drawW, drawH);
+      ctx.restore();
+
+      // Pass 2: 1/4-Res Unified RGB Frosted Acrylic Interior Pixel Field (Deterministic + Anti-Strobe)
+      const fillU32 = st.fillU32;
+      const lut = st.schemeLuts[0];
+      const hueBaseIdx = st.hueBaseIdxBuf;
+      const invMixDepth = st.invMixDepthBuf;
+      const whiteRGDepth = st.whiteRGDepthBuf;
+      const whiteBDepth = st.whiteBDepthBuf;
+      const blockIdBuf = st.blockIdBuf;
+      const fillRow = st.fillRow;
+      const phaseIdx = Math.floor((((huePhase % 1) + 1) % 1) * 1024) & 1023;
+
+      for (let x = 0; x < FROST_W; x++) {
+        const nx = x / (FROST_W - 1);
+        fillRow[x] = frostedFillLevel(af.breathPhase - 0.12 * nx);
+      }
+
+      for (let b = 0; b < BLOCK_COUNT; b++) {
+        st.blockVis[b] = audioWeight * blockLevel[b] + idleWeight;
+      }
+
+      for (let y = 0; y < FROST_H; y++) {
+        const rowOffset = y * FROST_W;
+        for (let x = 0; x < FROST_W; x++) {
+          const idx = rowOffset + x;
+          const lutOff = ((hueBaseIdx[idx] - phaseIdx) & 1023) * 3;
+          const bId = blockIdBuf[idx];
+
+          const fillActive = blockLevel[bId];
+          const brightActive = clamp(0.82 + 0.10 * fillActive + 0.04 * blockAccent[bId], 0.82, 0.94);
+          const fillIdle = 0.20 + 0.62 * fillRow[x];
+
+          const fillAlpha = audioWeight * fillActive + idleWeight * fillIdle;
+          const bright = audioWeight * brightActive + idleWeight * 0.90;
+
+          const invD = invMixDepth[idx];
+          const wRG = whiteRGDepth[idx];
+          const wB = whiteBDepth[idx];
+          const r = clamp((lut[lutOff] * invD + wRG) * bright, 0, 255) | 0;
+          const g = clamp((lut[lutOff + 1] * invD + wRG) * bright, 0, 255) | 0;
+          const b = clamp((lut[lutOff + 2] * invD + wB) * bright, 0, 255) | 0;
+          const a = (clamp(fillAlpha, 0, 1) * 255) | 0;
+
+          fillU32[idx] = isLittleEndian
+            ? ((a << 24) | (b << 16) | (g << 8) | r)
+            : ((r << 24) | (g << 16) | (b << 8) | a);
+        }
+      }
+      st.fillCtx.putImageData(st.fillImg, 0, 0);
+
+      ctx.save();
+      if (Math.abs(pulse - 1) > 0.0002) {
+        ctx.translate(geom.cx, geom.cy);
+        ctx.scale(pulse, pulse);
+        ctx.translate(-geom.cx, -geom.cy);
+      }
+
+      for (let b = 0; b < BLOCK_COUNT; b++) {
+        const bb = geom.bboxes[b];
+        withBlockKick(ctx, geom, b, () => {
+          ctx.clip(geom.shapes[b], 'evenodd');
+
+          ctx.fillStyle = '#000000';
+          ctx.globalAlpha = 0.90;
+          ctx.fillRect(bb.dx, bb.dy, bb.dw, bb.dh);
+
+          ctx.globalAlpha = 1;
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'low';
+          ctx.drawImage(st.fillCanvas, bb.sx, bb.sy, bb.sw, bb.sh, bb.dx, bb.dy, bb.dw, bb.dh);
+        });
+      }
+
+      // Pass 3: Persistent Crisp Rainbow Outer Border + Inner Tinted Highlight Rim + Soft Hollow Rim Chase
+      const outerBorderGrad = makeRainbowGradient(ctx, geom, huePhase, prof.satBorder, 0.96, 0.0, 12);
+      const innerRimGrad = makeRainbowGradient(ctx, geom, huePhase, prof.satBorder, 0.96, prof.rimWhite, 12);
+      const outerLw = Math.max(1.6, geom.u * 0.036);
+      const innerLw = Math.max(1.0, geom.u * 0.020);
+
+      let visSum = 0;
+      for (let b = 0; b < BLOCK_COUNT; b++) visSum += st.blockVis[b];
+      const avgFill = visSum / BLOCK_COUNT;
+      const rimAlpha = clamp(0.88 - 0.10 * avgFill + audioWeight * af.high * 0.05, 0.76, 0.94);
+
+      for (let b = 0; b < BLOCK_COUNT; b++) {
+        withBlockKick(ctx, geom, b, () => {
+          ctx.strokeStyle = outerBorderGrad;
+          ctx.lineWidth = outerLw;
+          ctx.lineJoin = 'round';
+          ctx.stroke(geom.shapes[b]);
+
+          ctx.save();
+          ctx.clip(geom.shapes[b], 'evenodd');
+          ctx.globalAlpha = rimAlpha;
+          ctx.strokeStyle = innerRimGrad;
+          ctx.lineWidth = innerLw;
+          ctx.lineJoin = 'round';
+          ctx.stroke(geom.shapes[b]);
+          ctx.restore();
+
+          if (cfg.showRimChase && audioWeight > 0.15 && st.blockVis[b] < 0.42) {
+            const perim = geom.perimeters[b];
+            const chaseAlpha = clamp((0.42 - st.blockVis[b]) * 2.2 * audioWeight, 0, 1.0);
+            const headOffset = -((af.chasePhase + b * 0.17) % 1) * perim;
+            const [hr, hg, hb] = hsvToRgb(mapSchemeHue(0.85 * (geom.centroids[b][0] - geom.ox) / geom.w - huePhase), prof.satBorder, 1.0);
+            const cometCol = `rgb(${hr},${hg},${hb})`;
+            const softCore = `rgb(${Math.round(hr * 0.4 + 255 * 0.6)},${Math.round(hg * 0.4 + 255 * 0.6)},${Math.round(hb * 0.4 + 255 * 0.6)})`;
+
+            ctx.save();
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+
+            ctx.setLineDash([perim * 0.24, perim * 0.76]);
+            ctx.lineDashOffset = headOffset;
+            ctx.strokeStyle = cometCol;
+            ctx.lineWidth = Math.max(4.5, geom.u * 0.115);
+            ctx.globalAlpha = 0.22 * chaseAlpha;
+            ctx.stroke(geom.shapes[b]);
+
+            ctx.setLineDash([perim * 0.17, perim * 0.83]);
+            ctx.lineDashOffset = headOffset;
+            ctx.strokeStyle = cometCol;
+            ctx.lineWidth = Math.max(2.6, geom.u * 0.068);
+            ctx.globalAlpha = 0.56 * chaseAlpha;
+            ctx.stroke(geom.shapes[b]);
+
+            ctx.setLineDash([perim * 0.075, perim * 0.925]);
+            ctx.lineDashOffset = headOffset;
+            ctx.strokeStyle = softCore;
+            ctx.lineWidth = Math.max(1.6, geom.u * 0.040);
+            ctx.globalAlpha = 0.56 * chaseAlpha;
+            ctx.stroke(geom.shapes[b]);
+
+            ctx.setLineDash([]);
+            ctx.restore();
+          }
+        });
+      }
+      ctx.restore();
+    }
+
+    // =========================================================================
+    // 5. Render Loop + Lively Playback Gate
+    // =========================================================================
+    initLogoMetrics();
+    initFrostedRainbowEngine();
+    stageReady = true;
+    rebuildScreenAssets();
+
+    let lastNow = performance.now();
+    function frame(now) {
+      if (isPaused) { rafId = 0; return; }
+      const dt = clamp((now - lastNow) / 1000, 0.001, 0.05);
+      lastNow = now;
+
+      updateFeatures(dt);
+
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, cw, ch);
+
+      const pulse = 1 + (1 - idleWeight) * af.pulseEnv * 0.022;
+      const huePhase = (af.energyState === 'IDLE') ? (af.breathPhase * 3.0) : af.rainbowPhase;
+      const prof = getVibrancyProfile(cfg.vibrancy);
+
+      drawMusicAudioGlowEdges();
+      drawBackgroundRipples();
+      drawBassShockwaves(baseGeom, huePhase, prof);
+      drawFrostedStageLogo(baseGeom, pulse);
+
+      rafId = requestAnimationFrame(frame);
+    }
+
+    window.livelyWallpaperPlaybackChanged = function (data) {
+      let paused = false;
+      if (typeof data === 'string') {
+        try { paused = !!JSON.parse(data).IsPaused; } catch (_) { paused = false; }
+      } else if (data && typeof data === 'object') {
+        paused = !!data.IsPaused;
+      } else {
+        paused = !!data;
+      }
+      if (paused === isPaused) return;
+      isPaused = paused;
+      if (isPaused) {
+        if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+      } else {
+        lastNow = performance.now();
+        if (!rafId) rafId = requestAnimationFrame(frame);
+      }
+    };
+
+    window.__stageMetrics = () => ({
+      energyState: af.energyState,
+      choreoMode: activeChoreoMode,
+      edgeTier: af.edgeTier,
+      edgeSpeed: af.edgeSpeed,
+      shockwaveCount: shockwaves.length,
+      isPaused,
+      rms: af.rms,
+      edgeAlpha: af.edgeAlpha,
+      slamEnv,
+      bedEnv,
+      stepPos: ((stepPosUnwrapped % LOGICAL_COUNT) + LOGICAL_COUNT) % LOGICAL_COUNT,
+      blockLevels: Array.from(blockLevel),
+      ripples: ripples.map(r => ({ rx: r.rx, ry: r.ry })),
+      logoBox: baseGeom ? {
+        x0: baseGeom.ox / cw,
+        y0: baseGeom.oy / ch,
+        x1: (baseGeom.ox + baseGeom.w) / cw,
+        y1: (baseGeom.oy + baseGeom.h) / ch
+      } : null
+    });
+
+    rafId = requestAnimationFrame(frame);
+  </script>
+</body>
+</html>
