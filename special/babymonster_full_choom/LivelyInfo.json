@@ -1,0 +1,13 @@
+{
+  "AppVersion": "1.0.0.0",
+  "Title": "BABYMONSTER Full Banner — CHOOM 劇本錄影特製版 (v1.0.0)",
+  "Thumbnail": "assets/preview.png",
+  "Preview": "assets/preview.png",
+  "Desc": "純黑 OLED 中央 BABYMONSTER 十二塊裂 O 橫幅〈CHOOM (춤)〉完整逐段劇本錄影特製版（首音自動起跑、120 BPM 毫秒對拍、含奇偶交錯、雙段／三段、25→100% 階梯推升與全亮全暗重擊）",
+  "Author": "原來如此>_<",
+  "License": "MIT",
+  "Contact": "",
+  "Type": 1,
+  "FileName": "index.html",
+  "Arguments": "--audio"
+}

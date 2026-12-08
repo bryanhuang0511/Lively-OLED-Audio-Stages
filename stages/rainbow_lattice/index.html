@@ -1,0 +1,1427 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Rainbow Lattice Stage</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #000000;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    canvas#stage {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+      background: #000000;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="stage"></canvas>
+  <script>
+    (function () {
+      'use strict';
+
+      var PARTICLE_COUNT = 2800;
+      var HUE_BINS = 72;
+      var IDLE_FRAME_INTERVAL_MS = 16.5;
+      var SILENCE_HOLD_SEC = 0.8;
+      var WAKE_RMS = 0.004;
+      var WAKE_PEAK = 0.012;
+
+      var K_TO_SQUARE_NM = {
+        3: [1, 3],
+        4: [2, 3],
+        5: [1, 4],
+        6: [2, 5],
+        7: [3, 5],
+        8: [2, 7],
+        9: [3, 7],
+        10: [4, 7],
+        12: [5, 7]
+      };
+
+      var COLOR_MODES = ['diagonal', 'radial', 'angular'];
+      var SECTION_K_POOLS = {
+        QUIET: [3, 4, 5],
+        VERSE: [5, 6, 7],
+        BUILD: [7, 8, 9],
+        CHORUS: [8, 9, 10, 12]
+      };
+      var SECTION_COLOR_POOLS = {
+        QUIET: ['radial', 'diagonal'],
+        VERSE: ['diagonal', 'angular', 'radial'],
+        BUILD: ['angular', 'diagonal'],
+        CHORUS: ['diagonal', 'radial', 'angular']
+      };
+
+      var RAINBOW_CORE = new Array(HUE_BINS);
+      var RAINBOW_SOFT = new Array(HUE_BINS);
+      for (var hb = 0; hb < HUE_BINS; hb++) {
+        var deg = Math.round((hb / HUE_BINS) * 360);
+        RAINBOW_CORE[hb] = 'hsl(' + deg + ', 100%, 60%)';
+        RAINBOW_SOFT[hb] = 'hsl(' + deg + ', 96%, 54%)';
+      }
+
+      function clamp(v, min, max) {
+        if (!Number.isFinite(v)) return min;
+        return v < min ? min : (v > max ? max : v);
+      }
+
+      function lerp(a, b, t) {
+        return a + (b - a) * t;
+      }
+
+      function resolveEffectiveK(k) {
+        var rk = clamp(Math.round(k || 7), 3, 12);
+        if (K_TO_SQUARE_NM[rk]) return rk;
+        var keys = [3, 4, 5, 6, 7, 8, 9, 10, 12];
+        var best = 7;
+        var bestDiff = 999;
+        for (var i = 0; i < keys.length; i++) {
+          var d = Math.abs(keys[i] - rk);
+          if (d < bestDiff) {
+            bestDiff = d;
+            best = keys[i];
+          }
+        }
+        return best;
+      }
+
+      function createLivelyDSPState() {
+        var smoothBands6 = new Float32Array(6);
+        return {
+          avgEnergy: 0.08,
+          avgBass: 0.06,
+          avgHigh: 0.06,
+          prevBass: 0,
+          kickPulse: 0,
+          beatCooldown: 0,
+          beatCount: 0,
+          silenceSec: 10.0,
+          hasEverReceivedSignal: false,
+          smoothBands6: smoothBands6,
+          raw6: new Float32Array(6),
+          lastRms: 0,
+          lastPeak: 0,
+          featuresOut: {
+            isSilent: true,
+            energy: 0,
+            bass: 0,
+            mid: 0,
+            high: 0,
+            kickPulse: 0,
+            isBeat: false,
+            beatCount: 0,
+            melodyMidi: 0,
+            melodyRegister: 0.5,
+            brightness: 0.28,
+            bands6: smoothBands6
+          }
+        };
+      }
+
+      function analyzeLivelyAudio(audioArray, dt, dsp) {
+        var safeDt = clamp(dt || 1 / 60, 0.001, 0.1);
+        dsp.beatCooldown = Math.max(0, dsp.beatCooldown - safeDt);
+        dsp.kickPulse = Math.max(0, dsp.kickPulse - safeDt * 3.2);
+
+        var len = audioArray && audioArray.length ? Math.min(128, audioArray.length) : 0;
+        var sumSq = 0;
+        var peak = 0;
+        var b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0;
+        var weightedIdx = 0;
+        var magSum = 0;
+        var maxMelodyVal = 0;
+        var maxMelodyBin = 14;
+
+        for (var i = 0; i < len; i++) {
+          var v = Number(audioArray[i]);
+          if (!Number.isFinite(v) || v < 0) v = 0;
+          if (v > 2.0) v = 2.0;
+          sumSq += v * v;
+          if (v > peak) peak = v;
+          weightedIdx += i * v;
+          magSum += v;
+
+          if (i <= 5) b0 += v;
+          else if (i <= 14) b1 += v;
+          else if (i <= 32) b2 += v;
+          else if (i <= 60) b3 += v;
+          else if (i <= 95) b4 += v;
+          else b5 += v;
+
+          if (i >= 4 && i <= 54 && v > maxMelodyVal) {
+            maxMelodyVal = v;
+            maxMelodyBin = i;
+          }
+        }
+
+        var rms = len > 0 ? Math.sqrt(sumSq / len) : 0;
+        dsp.lastRms = rms;
+        dsp.lastPeak = peak;
+
+        var frameHasSignal = len > 0 && (rms >= WAKE_RMS || peak >= WAKE_PEAK);
+        if (frameHasSignal) {
+          dsp.silenceSec = 0;
+          dsp.hasEverReceivedSignal = true;
+        } else {
+          dsp.silenceSec += safeDt;
+        }
+
+        var isSilent = !dsp.hasEverReceivedSignal || dsp.silenceSec >= SILENCE_HOLD_SEC;
+
+        var normB0 = b0 / 6;
+        var normB1 = b1 / 9;
+        var normB2 = b2 / 18;
+        var normB3 = b3 / 28;
+        var normB4 = b4 / 35;
+        var normB5 = b5 / Math.max(1, len - 96);
+
+        var sAlpha = 1 - Math.exp(-safeDt / 0.06);
+        var raw6 = dsp.raw6;
+        raw6[0] = normB0;
+        raw6[1] = normB1;
+        raw6[2] = normB2;
+        raw6[3] = normB3;
+        raw6[4] = normB4;
+        raw6[5] = normB5;
+        for (var k = 0; k < 6; k++) {
+          dsp.smoothBands6[k] = lerp(dsp.smoothBands6[k], clamp(raw6[k] * 1.4, 0, 1.5), sAlpha);
+        }
+
+        var rawBass = clamp((normB0 * 0.65 + normB1 * 0.35) * 1.85, 0, 1.5);
+        var rawMid = clamp((normB2 * 0.55 + normB3 * 0.45) * 2.1, 0, 1.5);
+        var rawHigh = clamp((normB4 * 0.5 + normB5 * 0.5) * 2.6, 0, 1.5);
+        var rawEnergy = clamp(rms * 2.4 + peak * 0.35, 0, 1.5);
+
+        var envAlpha = 1 - Math.exp(-safeDt / 0.35);
+        dsp.avgEnergy = lerp(dsp.avgEnergy, Math.max(0.04, rawEnergy), envAlpha);
+        dsp.avgBass = lerp(dsp.avgBass, Math.max(0.03, rawBass), envAlpha);
+        dsp.avgHigh = lerp(dsp.avgHigh, Math.max(0.03, rawHigh), envAlpha);
+
+        var bassDelta = rawBass - dsp.prevBass;
+        dsp.prevBass = rawBass;
+
+        var isBeat = false;
+        if (!isSilent && dsp.beatCooldown <= 0 &&
+            ((rawBass > dsp.avgBass * 1.38 && bassDelta > 0.045) || peak > 0.62 && bassDelta > 0.08)) {
+          isBeat = true;
+          dsp.beatCount += 1;
+          dsp.beatCooldown = 0.24;
+          dsp.kickPulse = Math.max(dsp.kickPulse, clamp(0.65 + bassDelta * 2.2, 0.65, 1.25));
+        }
+
+        var centroid = magSum > 1e-4 ? (weightedIdx / magSum) / 127 : 0.25;
+        var melodyMidi = 0;
+        var melodyRegister = 0.5;
+        if (!isSilent && maxMelodyVal > 0.05) {
+          var estHz = Math.max(65, maxMelodyBin * 172.2);
+          melodyMidi = 69 + 12 * (Math.log(estHz / 440) / Math.LN2);
+          melodyRegister = clamp((melodyMidi - 42) / 42, 0, 1);
+        }
+
+        var out = dsp.featuresOut;
+        out.isSilent = isSilent;
+        out.energy = isSilent ? 0 : rawEnergy;
+        out.bass = isSilent ? 0 : rawBass;
+        out.mid = isSilent ? 0 : rawMid;
+        out.high = isSilent ? 0 : rawHigh;
+        out.kickPulse = isSilent ? 0 : dsp.kickPulse;
+        out.isBeat = isBeat;
+        out.beatCount = dsp.beatCount;
+        out.melodyMidi = melodyMidi;
+        out.melodyRegister = melodyRegister;
+        out.brightness = clamp(centroid * 1.9, 0.05, 1.0);
+        return out;
+      }
+
+      function spectralTVD(a, b) {
+        var sa = 0, sb = 0;
+        for (var i = 0; i < 6; i++) {
+          sa += a[i];
+          sb += b[i];
+        }
+        if (sa < 1e-5 || sb < 1e-5) return 0;
+        var diff = 0;
+        for (var j = 0; j < 6; j++) {
+          diff += Math.abs(a[j] / sa - b[j] / sb);
+        }
+        return 0.5 * diff;
+      }
+
+      function cosineDistance(a, b) {
+        var dot = 0, na = 0, nb = 0;
+        for (var i = 0; i < 6; i++) {
+          dot += a[i] * b[i];
+          na += a[i] * a[i];
+          nb += b[i] * b[i];
+        }
+        if (na < 1e-8 || nb < 1e-8) return 0;
+        var sim = dot / Math.sqrt(na * nb);
+        return clamp(1 - sim, 0, 1);
+      }
+
+      function createSectionState() {
+        return {
+          fast6: new Float32Array(6),
+          slow6: new Float32Array(6),
+          fastEnergy: 0.12,
+          slowEnergy: 0.12,
+          activeSec: 0,
+          cooldown: 2.0,
+          pendingWait: 0,
+          hasPending: false,
+          sectionLabel: 'VERSE',
+          kCursor: 0,
+          colorCursor: 0,
+          lastK: 7,
+          lastColor: 'diagonal',
+          seeded: false,
+          transOut: {
+            sectionLabel: 'VERSE',
+            targetK: 7,
+            targetColorMode: 'diagonal',
+            isChorus: false
+          }
+        };
+      }
+
+      function classifySection(energy, bass, high) {
+        if (energy < 0.14) return 'QUIET';
+        if (energy > 0.52 || (bass > 0.50 && high > 0.34)) return 'CHORUS';
+        if (high > bass * 1.15 && energy > 0.28) return 'BUILD';
+        return 'VERSE';
+      }
+
+      function pickNextFromPool(pool, prevVal, cursor) {
+        if (!pool || pool.length === 0) return prevVal;
+        for (var off = 0; off < pool.length; off++) {
+          var cand = pool[(cursor + off) % pool.length];
+          if (cand !== prevVal) return cand;
+        }
+        return pool[cursor % pool.length];
+      }
+
+      function updateOnlineSection(secState, features, dt) {
+        if (features.isSilent) {
+          secState.hasPending = false;
+          secState.pendingWait = 0;
+          return null;
+        }
+
+        var safeDt = clamp(dt, 0.001, 0.1);
+        secState.activeSec += safeDt;
+        secState.cooldown = Math.max(0, secState.cooldown - safeDt);
+
+        var fastA = 1 - Math.exp(-safeDt / 0.65);
+        var slowA = 1 - Math.exp(-safeDt / 9.5);
+        var b6 = features.bands6;
+
+        if (!secState.seeded) {
+          for (var z = 0; z < 6; z++) {
+            secState.fast6[z] = b6[z];
+            secState.slow6[z] = b6[z];
+          }
+          secState.fastEnergy = features.energy;
+          secState.slowEnergy = features.energy;
+          secState.seeded = true;
+        } else {
+          for (var i = 0; i < 6; i++) {
+            secState.fast6[i] = lerp(secState.fast6[i], b6[i], fastA);
+            secState.slow6[i] = lerp(secState.slow6[i], b6[i], slowA);
+          }
+          secState.fastEnergy = lerp(secState.fastEnergy, features.energy, fastA);
+          secState.slowEnergy = lerp(secState.slowEnergy, features.energy, slowA);
+        }
+
+        var tvd = spectralTVD(secState.fast6, secState.slow6);
+        var cosD = cosineDistance(secState.fast6, secState.slow6);
+        var eDiff = Math.abs(secState.fastEnergy - secState.slowEnergy);
+        var nextLabel = classifySection(secState.fastEnergy, features.bass, features.high);
+
+        var structuralChange =
+          secState.cooldown <= 0 &&
+          ((nextLabel !== secState.sectionLabel && (tvd > 0.085 || eDiff > 0.14)) ||
+            tvd > 0.155 ||
+            cosD > 0.075 ||
+            eDiff > 0.24);
+
+        if (structuralChange && !secState.hasPending) {
+          secState.hasPending = true;
+          secState.pendingWait = 0;
+        }
+
+        if (secState.hasPending) {
+          secState.pendingWait += safeDt;
+          if (features.isBeat || secState.pendingWait >= 0.42) {
+            secState.hasPending = false;
+            secState.pendingWait = 0;
+            secState.cooldown = 6.5;
+            secState.sectionLabel = nextLabel;
+
+            var kPool = SECTION_K_POOLS[nextLabel] || SECTION_K_POOLS.VERSE;
+            var cPool = SECTION_COLOR_POOLS[nextLabel] || SECTION_COLOR_POOLS.VERSE;
+            secState.kCursor += 1;
+            secState.colorCursor += 1;
+
+            var targetK = pickNextFromPool(kPool, secState.lastK, secState.kCursor);
+            var targetColor = pickNextFromPool(cPool, secState.lastColor, secState.colorCursor);
+            secState.lastK = targetK;
+            secState.lastColor = targetColor;
+
+            secState.transOut.sectionLabel = nextLabel;
+            secState.transOut.targetK = targetK;
+            secState.transOut.targetColorMode = targetColor;
+            secState.transOut.isChorus = nextLabel === 'CHORUS';
+            return secState.transOut;
+          }
+        }
+        return null;
+      }
+
+      // Deterministic R2 2D quasi-random sequence static buffer (uploaded once)
+      function buildStaticParticleData(count) {
+        var staticData = new Float32Array(count * 4);
+        var a1 = 0.7548776662466927;
+        var a2 = 0.5698402909980532;
+        for (var i = 0; i < count; i++) {
+          var u = (((i + 1) * a1) % 1) * 2.0 - 1.0;
+          var v = (((i + 1) * a2) % 1) * 2.0 - 1.0;
+          var s = ((i * 0.61803398875 + 0.13) % 1);
+          var diam = 2.8 + Math.pow(s, 1.35) * 2.2;
+          var off = i * 4;
+          staticData[off] = u;
+          staticData[off + 1] = v;
+          staticData[off + 2] = s;
+          staticData[off + 3] = diam;
+        }
+        return staticData;
+      }
+
+      function createFormState() {
+        return {
+          phase: 0,
+          aspectX: 16 / 9,
+          aspectY: 1.0,
+          pendingAspectScaleX: 1.0,
+          pendingAspectScaleY: 1.0,
+          pendingResizePasses: 0,
+          unitR: 360,
+          cx: 640,
+          cy: 360,
+          maxR: Math.hypot(16 / 9, 1.0),
+          resScale: 1.0,
+
+          smoothEnergy: 0.16,
+          smoothBass: 0.10,
+          smoothMid: 0.12,
+          smoothHigh: 0.10,
+          smoothKick: 0,
+          smoothReg: 0.5,
+          smoothBright: 0.28,
+          idleMix: 1.0,
+          idleSettledFrames: 0,
+          prevMidi: 0,
+          melodyPulse: 0,
+
+          sectionK: 7,
+          activeK: 7,
+          colorMode: 'diagonal',
+          classicN: 3,
+          classicM: 5,
+          smoothN: 3,
+          smoothM: 5,
+
+          shockwaves: [],
+          melodyWaves: [],
+          wavePool: [
+            { radius: 0, strength: 0, hueShift: 0 },
+            { radius: 0, strength: 0, hueShift: 0 },
+            { radius: 0, strength: 0, hueShift: 0 },
+            { radius: 0, strength: 0, hueShift: 0 },
+            { radius: 0, strength: 0, hueShift: 0 },
+            { radius: 0, strength: 0, hueShift: 0 }
+          ],
+          wavePoolCursor: 0,
+          switchBurst: 0,
+          rainbowFlow: 0,
+          scatterBoost: 0
+        };
+      }
+
+      function allocWaveSlot(formState, radius, strength, hueShift) {
+        var idx = formState.wavePoolCursor;
+        formState.wavePoolCursor = (idx + 1) % formState.wavePool.length;
+        var slot = formState.wavePool[idx];
+        slot.radius = radius;
+        slot.strength = strength;
+        slot.hueShift = hueShift || 0;
+        return slot;
+      }
+
+      function updateViewportAspect(formState, cssW, cssH) {
+        var halfW = Math.max(30, cssW * 0.50);
+        var halfH = Math.max(30, cssH * 0.50);
+        var unitR = Math.min(halfW, halfH);
+        var prevAX = formState.aspectX;
+        var prevAY = formState.aspectY;
+        var nextAX = clamp(halfW / unitR, 1.0, 2.8);
+        var nextAY = clamp(halfH / unitR, 1.0, 2.8);
+
+        formState.unitR = unitR;
+        formState.cx = cssW * 0.5;
+        formState.cy = cssH * 0.5;
+        formState.aspectX = nextAX;
+        formState.aspectY = nextAY;
+        formState.maxR = Math.hypot(nextAX, nextAY);
+        formState.resScale = clamp(Math.min(cssW, cssH) / 1080, 0.85, 1.20);
+
+        if (Math.abs(nextAX - prevAX) > 0.02 || Math.abs(nextAY - prevAY) > 0.02) {
+          formState.pendingAspectScaleX *= nextAX / Math.max(0.5, prevAX);
+          formState.pendingAspectScaleY *= nextAY / Math.max(0.5, prevAY);
+          formState.pendingResizePasses = 24;
+          formState.idleSettledFrames = 0;
+        }
+      }
+
+      function applySectionTransition(formState, trans) {
+        if (!trans) return;
+        var changed = false;
+        var nextK = resolveEffectiveK(trans.targetK);
+        if (nextK !== formState.sectionK) {
+          formState.sectionK = nextK;
+          changed = true;
+        }
+        var pair = K_TO_SQUARE_NM[nextK] || [3, 5];
+        formState.activeK = nextK;
+        formState.classicN = pair[0];
+        formState.classicM = pair[1];
+
+        if (COLOR_MODES.indexOf(trans.targetColorMode) !== -1 && formState.colorMode !== trans.targetColorMode) {
+          formState.colorMode = trans.targetColorMode;
+          changed = true;
+        }
+        if (changed) {
+          formState.switchBurst = 0.42;
+          formState.idleSettledFrames = 0;
+        }
+        if (trans.isChorus) {
+          formState.shockwaves.push(allocWaveSlot(formState, 0.05, 1.0, 0));
+          if (formState.shockwaves.length > 3) formState.shockwaves.shift();
+          formState.idleSettledFrames = 0;
+        }
+      }
+
+      function updateVisualState(formState, features, dt) {
+        var safeDt = clamp(dt, 0.001, 0.1);
+        var alpha = 1 - Math.exp(-safeDt / 0.08);
+        var slowAlpha = 1 - Math.exp(-safeDt / 0.45);
+        var morphAlpha = 1 - Math.exp(-safeDt / 0.24);
+        var idleAlpha = 1 - Math.exp(-safeDt / (features.isSilent ? 0.55 : 0.12));
+
+        formState.idleMix = lerp(formState.idleMix, features.isSilent ? 1.0 : 0.0, idleAlpha);
+
+        var rawEnergy = features.isSilent ? 0.08 : clamp(features.energy, 0, 1.35);
+        var rawBass = features.isSilent ? 0.05 : clamp(features.bass, 0, 1.35);
+        var rawMid = features.isSilent ? 0.06 : clamp(features.mid, 0, 1.35);
+        var rawHigh = features.isSilent ? 0.05 : clamp(features.high, 0, 1.35);
+        var rawKick = features.isSilent ? 0 : clamp(features.kickPulse, 0, 1.35);
+
+        formState.smoothEnergy = lerp(formState.smoothEnergy, rawEnergy, alpha);
+        formState.smoothBass = lerp(formState.smoothBass, rawBass, alpha);
+        formState.smoothMid = lerp(formState.smoothMid, rawMid, alpha);
+        formState.smoothHigh = lerp(formState.smoothHigh, rawHigh, alpha);
+        formState.smoothKick = lerp(formState.smoothKick, rawKick, alpha * 1.4);
+
+        var midi = features.melodyMidi || 0;
+        if (!features.isSilent && midi > 0) {
+          if (formState.prevMidi > 0) {
+            var deltaMidi = Math.abs(midi - formState.prevMidi);
+            if (deltaMidi > 0.6) {
+              formState.melodyPulse = Math.max(formState.melodyPulse, clamp(deltaMidi * 0.24, 0.18, 1.0));
+            }
+            if (deltaMidi >= 2.0) {
+              formState.melodyWaves.push(allocWaveSlot(
+                formState,
+                0.06,
+                clamp(deltaMidi * 0.22, 0.45, 1.0),
+                midi >= formState.prevMidi ? 0.24 : -0.24
+              ));
+              if (formState.melodyWaves.length > 3) formState.melodyWaves.shift();
+            }
+          }
+          formState.prevMidi = midi;
+        } else {
+          formState.prevMidi = 0;
+        }
+        formState.melodyPulse = Math.max(0, formState.melodyPulse - safeDt * 2.2);
+
+        formState.smoothReg = lerp(formState.smoothReg, clamp(features.melodyRegister || 0.5, 0, 1), slowAlpha);
+        formState.smoothBright = lerp(formState.smoothBright, clamp(features.brightness || 0.28, 0, 1), slowAlpha);
+
+        var speed = features.isSilent ? 0.65 : 0.68 + formState.smoothEnergy * 1.5 + formState.smoothKick * 0.7;
+        formState.phase = (formState.phase + safeDt * speed) % (Math.PI * 200);
+
+        var flowRate = features.isSilent
+          ? 0.075
+          : 0.14 + formState.smoothEnergy * 0.24 + formState.smoothHigh * 0.28 + formState.smoothBright * 0.14 + formState.smoothKick * 0.28;
+        var flowStep = safeDt * flowRate + formState.melodyPulse * safeDt * 0.30;
+        formState.rainbowFlow = (formState.rainbowFlow + flowStep) % 1;
+
+        var maxWaveR = formState.maxR * 1.1;
+        if (!features.isSilent && features.isBeat) {
+          formState.shockwaves.push(allocWaveSlot(formState, 0.05, 0.85 + formState.smoothBass * 0.32, 0));
+          if (formState.shockwaves.length > 3) formState.shockwaves.shift();
+        }
+        for (var w = formState.shockwaves.length - 1; w >= 0; w--) {
+          var sw = formState.shockwaves[w];
+          sw.radius += safeDt * 1.75 * Math.max(1.0, formState.maxR * 0.65);
+          sw.strength *= Math.exp(-safeDt * 1.45);
+          if (sw.radius > maxWaveR || sw.strength < 0.04) {
+            formState.shockwaves.splice(w, 1);
+          }
+        }
+        for (var mIdx = formState.melodyWaves.length - 1; mIdx >= 0; mIdx--) {
+          var mw = formState.melodyWaves[mIdx];
+          mw.radius += safeDt * 2.05 * Math.max(1.0, formState.maxR * 0.65);
+          mw.strength *= Math.exp(-safeDt * 1.2);
+          if (mw.radius > maxWaveR || mw.strength < 0.04) {
+            formState.melodyWaves.splice(mIdx, 1);
+          }
+        }
+
+        formState.smoothN = lerp(formState.smoothN, formState.classicN, morphAlpha);
+        formState.smoothM = lerp(formState.smoothM, formState.classicM, morphAlpha);
+
+        formState.switchBurst = Math.max(0, formState.switchBurst - safeDt * 2.5);
+        formState.scatterBoost = (features.isSilent ? 0 : formState.smoothKick * 0.55) + formState.switchBurst;
+
+        var nmSettled =
+          Math.abs(formState.smoothN - formState.classicN) < 0.002 &&
+          Math.abs(formState.smoothM - formState.classicM) < 0.002;
+        if (features.isSilent && nmSettled &&
+            formState.shockwaves.length === 0 && formState.melodyWaves.length === 0 &&
+            formState.pendingResizePasses === 0 && formState.switchBurst < 0.005) {
+          formState.idleSettledFrames += 1;
+        } else {
+          formState.idleSettledFrames = 0;
+        }
+      }
+
+      // Full-GPU WebGL2 Transform Feedback renderer (zero per-frame uploads, zero CPU particle loops)
+      function createWebGL2TFRenderer(canvas, staticData, formState) {
+        var gl = null;
+        try {
+          gl = canvas.getContext('webgl2', {
+            alpha: false,
+            antialias: false,
+            depth: false,
+            stencil: false,
+            powerPreference: 'high-performance'
+          });
+        } catch (e) {
+          return null;
+        }
+        if (!gl || typeof gl.transformFeedbackVaryings !== 'function') return null;
+
+        var simVsSource =
+          '#version 300 es\n' +
+          'precision highp float;\n' +
+          'in vec4 a_static;\n' +
+          'in vec4 a_posVel;\n' +
+          'in vec2 a_state;\n' +
+          'uniform vec2 u_nm;\n' +
+          'uniform vec2 u_lim;\n' +
+          'uniform vec2 u_aspectScale;\n' +
+          'uniform float u_pull;\n' +
+          'uniform float u_dampStep;\n' +
+          'uniform float u_homePull;\n' +
+          'uniform float u_scatterKick;\n' +
+          'uniform float u_phase;\n' +
+          'uniform float u_maxR;\n' +
+          'uniform vec2 u_sw[3];\n' +
+          'uniform vec3 u_mw[3];\n' +
+          'out vec4 v_posVel;\n' +
+          'out vec2 v_state;\n' +
+          'void main() {\n' +
+          '  vec2 pos = a_posVel.xy * u_aspectScale;\n' +
+          '  vec2 vel = a_posVel.zw;\n' +
+          '  float n = u_nm.x;\n' +
+          '  float m = u_nm.y;\n' +
+          '  float cnx = cos(n * pos.x), snx = sin(n * pos.x);\n' +
+          '  float cmy = cos(m * pos.y), smy = sin(m * pos.y);\n' +
+          '  float cmx = cos(m * pos.x), smx = sin(m * pos.x);\n' +
+          '  float cny = cos(n * pos.y), sny = sin(n * pos.y);\n' +
+          '  float f0 = cnx * cmy - cmx * cny;\n' +
+          '  float fx = -n * snx * cmy + m * smx * cny;\n' +
+          '  float fy = -m * cnx * smy + n * cmx * sny;\n' +
+          '  float magSq = fx * fx + fy * fy + 0.22;\n' +
+          '  vec2 stepVec = clamp((-f0 * vec2(fx, fy)) / magSq, vec2(-0.18), vec2(0.18));\n' +
+          '  vel = vel * u_dampStep + stepVec * u_pull;\n' +
+          '  pos += vel + (a_static.xy * u_lim - pos) * u_homePull;\n' +
+          '  float flare = a_state.y * 0.84;\n' +
+          '  float rad = length(pos);\n' +
+          '  float ringWidth = 0.08 * u_maxR;\n' +
+          '  for (int w = 0; w < 3; w++) {\n' +
+          '    if (u_sw[w].y > 0.001) {\n' +
+          '      float diff = abs(rad - u_sw[w].x);\n' +
+          '      if (diff < ringWidth) {\n' +
+          '        float waveGain = (1.0 - diff / ringWidth) * u_sw[w].y;\n' +
+          '        if (waveGain > flare) flare = waveGain;\n' +
+          '      }\n' +
+          '    }\n' +
+          '  }\n' +
+          '  float mWidth = 0.14 * u_maxR;\n' +
+          '  for (int mw = 0; mw < 3; mw++) {\n' +
+          '    if (u_mw[mw].y > 0.001) {\n' +
+          '      float mDiff = abs(rad - u_mw[mw].x);\n' +
+          '      if (mDiff < mWidth) {\n' +
+          '        float mGain = (1.0 - mDiff / mWidth) * u_mw[mw].y;\n' +
+          '        if (mGain * 0.55 > flare) flare = mGain * 0.55;\n' +
+          '      }\n' +
+          '    }\n' +
+          '  }\n' +
+          '  if (u_scatterKick > 0.0001) {\n' +
+          '    float fi = float(gl_VertexID);\n' +
+          '    pos.x += cos(u_phase * 1.9 + fi * 0.37) * u_scatterKick;\n' +
+          '    pos.y += sin(u_phase * 1.9 + fi * 0.53) * u_scatterKick;\n' +
+          '  }\n' +
+          '  if (pos.x > u_lim.x) pos.x = u_lim.x - (pos.x - u_lim.x) * 0.45;\n' +
+          '  else if (pos.x < -u_lim.x) pos.x = -u_lim.x - (pos.x + u_lim.x) * 0.45;\n' +
+          '  if (pos.y > u_lim.y) pos.y = u_lim.y - (pos.y - u_lim.y) * 0.45;\n' +
+          '  else if (pos.y < -u_lim.y) pos.y = -u_lim.y - (pos.y + u_lim.y) * 0.45;\n' +
+          '  pos = clamp(pos, -u_lim, u_lim);\n' +
+          '  v_posVel = vec4(pos, vel);\n' +
+          '  v_state = vec2(abs(f0), flare);\n' +
+          '  gl_Position = vec4(0.0, 0.0, 0.0, 1.0);\n' +
+          '}\n';
+
+        var simFsSource =
+          '#version 300 es\n' +
+          'precision lowp float;\n' +
+          'out vec4 fragDiscard;\n' +
+          'void main() {\n' +
+          '  fragDiscard = vec4(0.0);\n' +
+          '}\n';
+
+        var drawVsSource =
+          '#version 300 es\n' +
+          'precision highp float;\n' +
+          'in vec2 a_corner;\n' +
+          'in vec4 a_static;\n' +
+          'in vec4 a_posVel;\n' +
+          'in vec2 a_state;\n' +
+          'uniform vec2 u_ndcScale;\n' +
+          'uniform vec2 u_invHalfViewportPx;\n' +
+          'uniform vec2 u_invAspect;\n' +
+          'uniform float u_maxR;\n' +
+          'uniform float u_flow;\n' +
+          'uniform float u_sizeBoost;\n' +
+          'uniform vec2 u_alphas;\n' +
+          'uniform int u_colorMode;\n' +
+          'uniform float u_idlePhase;\n' +
+          'uniform float u_idleMix;\n' +
+          'uniform vec2 u_sw[3];\n' +
+          'uniform vec3 u_mw[3];\n' +
+          'out vec2 v_localPx;\n' +
+          'out float v_halfPx;\n' +
+          'out float v_hue;\n' +
+          'out float v_alpha;\n' +
+          'void main() {\n' +
+          '  vec2 p = a_posVel.xy;\n' +
+          '  float rad = length(p);\n' +
+          '  if (u_idleMix > 0.001) {\n' +
+          '    float idxSeed = a_static.z * 6.2831853;\n' +
+          '    float breath = 1.0 + sin(u_idlePhase * 0.85 + rad * 1.6) * 0.012 * u_idleMix;\n' +
+          '    p *= breath;\n' +
+          '    p.x += cos(u_idlePhase * 1.15 + idxSeed + p.y * 2.4) * 0.0065 * u_idleMix;\n' +
+          '    p.y += sin(u_idlePhase * 1.05 + idxSeed * 1.3 + p.x * 2.4) * 0.0065 * u_idleMix;\n' +
+          '  }\n' +
+          '  float ringDisp = 0.0;\n' +
+          '  float ringWidth = 0.08 * u_maxR;\n' +
+          '  for (int w = 0; w < 3; w++) {\n' +
+          '    if (u_sw[w].y > 0.001) {\n' +
+          '      float diff = abs(rad - u_sw[w].x);\n' +
+          '      if (diff < ringWidth) {\n' +
+          '        ringDisp += (1.0 - diff / ringWidth) * u_sw[w].y * 0.032;\n' +
+          '      }\n' +
+          '    }\n' +
+          '  }\n' +
+          '  if (ringDisp > 0.0001 && rad > 0.0001) {\n' +
+          '    p *= 1.0 + ringDisp / rad;\n' +
+          '  }\n' +
+          '  float radP = length(p);\n' +
+          '  float crestHueOffset = 0.0;\n' +
+          '  float mWidth = 0.14 * u_maxR;\n' +
+          '  for (int m = 0; m < 3; m++) {\n' +
+          '    if (u_mw[m].y > 0.001) {\n' +
+          '      float mDiff = abs(rad - u_mw[m].x);\n' +
+          '      if (mDiff < mWidth) {\n' +
+          '        crestHueOffset += (1.0 - mDiff / mWidth) * u_mw[m].y * u_mw[m].z;\n' +
+          '      }\n' +
+          '    }\n' +
+          '  }\n' +
+          '  float shimmer = (a_static.z - 0.5) * 0.03;\n' +
+          '  float hp;\n' +
+          '  if (u_colorMode == 1) {\n' +
+          '    hp = radP * (1.05 / u_maxR) - u_flow + shimmer + crestHueOffset;\n' +
+          '  } else if (u_colorMode == 2) {\n' +
+          '    hp = atan(p.y, p.x) * 0.159154943 + radP * (0.16 / u_maxR) + u_flow + shimmer + crestHueOffset;\n' +
+          '  } else {\n' +
+          '    hp = (p.x * u_invAspect.x * 0.78 + p.y * u_invAspect.y * 0.62) * 0.48 + u_flow + shimmer + crestHueOffset;\n' +
+          '  }\n' +
+          '  v_hue = fract(hp);\n' +
+          '  bool isCore = a_state.x < 0.14;\n' +
+          '  float idlePulse = 1.0 + sin(u_idlePhase * 1.35 + a_static.z * 6.2831853) * 0.08 * u_idleMix;\n' +
+          '  float halfPx = (isCore\n' +
+          '    ? max(1.1, 0.5 * a_static.w * u_sizeBoost * (1.0 + a_state.y * 0.28))\n' +
+          '    : max(0.9, 0.5 * a_static.w * 0.72 * u_sizeBoost)) * idlePulse;\n' +
+          '  v_alpha = isCore ? u_alphas.x : u_alphas.y;\n' +
+          '  float extent = halfPx + 0.5;\n' +
+          '  v_localPx = a_corner * extent;\n' +
+          '  v_halfPx = halfPx;\n' +
+          '  vec2 posNdc = p * u_ndcScale;\n' +
+          '  vec2 ndc = posNdc + v_localPx * u_invHalfViewportPx;\n' +
+          '  gl_Position = vec4(ndc, 0.0, 1.0);\n' +
+          '}\n';
+
+        var drawFsSource =
+          '#version 300 es\n' +
+          'precision highp float;\n' +
+          'in vec2 v_localPx;\n' +
+          'in float v_halfPx;\n' +
+          'in float v_hue;\n' +
+          'in float v_alpha;\n' +
+          'out vec4 outColor;\n' +
+          'vec3 hsl2rgb(float h, float s, float l) {\n' +
+          '  vec3 rgb = clamp(abs(mod(h * 6.0 + vec3(0.0, 4.0, 2.0), 6.0) - 3.0) - 1.0, 0.0, 1.0);\n' +
+          '  return l + s * (rgb - 0.5) * (1.0 - abs(2.0 * l - 1.0));\n' +
+          '}\n' +
+          'void main() {\n' +
+          '  float dist = length(v_localPx) - v_halfPx;\n' +
+          '  float cov = 1.0 - smoothstep(-0.3, 0.3, dist);\n' +
+          '  if (cov <= 0.001) discard;\n' +
+          '  vec3 col = hsl2rgb(v_hue, 1.0, 0.58);\n' +
+          '  outColor = vec4(col, v_alpha * cov);\n' +
+          '}\n';
+
+        function compileShader(type, src) {
+          var sh = gl.createShader(type);
+          gl.shaderSource(sh, src);
+          gl.compileShader(sh);
+          if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+            gl.deleteShader(sh);
+            return null;
+          }
+          return sh;
+        }
+
+        var simVs = compileShader(gl.VERTEX_SHADER, simVsSource);
+        var simFs = compileShader(gl.FRAGMENT_SHADER, simFsSource);
+        var drawVs = compileShader(gl.VERTEX_SHADER, drawVsSource);
+        var drawFs = compileShader(gl.FRAGMENT_SHADER, drawFsSource);
+        if (!simVs || !simFs || !drawVs || !drawFs) return null;
+
+        var simProg = gl.createProgram();
+        gl.attachShader(simProg, simVs);
+        gl.attachShader(simProg, simFs);
+        gl.transformFeedbackVaryings(simProg, ['v_posVel', 'v_state'], gl.INTERLEAVED_ATTRIBS);
+        gl.linkProgram(simProg);
+        if (!gl.getProgramParameter(simProg, gl.LINK_STATUS)) return null;
+
+        var drawProg = gl.createProgram();
+        gl.attachShader(drawProg, drawVs);
+        gl.attachShader(drawProg, drawFs);
+        gl.linkProgram(drawProg);
+        if (!gl.getProgramParameter(drawProg, gl.LINK_STATUS)) return null;
+
+        var staticVbo = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, staticVbo);
+        gl.bufferData(gl.ARRAY_BUFFER, staticData, gl.STATIC_DRAW);
+
+        var initDyn = new Float32Array(PARTICLE_COUNT * 6);
+        var limX0 = formState.aspectX * 1.01;
+        var limY0 = formState.aspectY * 1.01;
+        for (var p = 0; p < PARTICLE_COUNT; p++) {
+          var sOff = p * 4;
+          var dOff = p * 6;
+          initDyn[dOff] = staticData[sOff] * limX0;
+          initDyn[dOff + 1] = staticData[sOff + 1] * limY0;
+          initDyn[dOff + 2] = 0;
+          initDyn[dOff + 3] = 0;
+          initDyn[dOff + 4] = 1.0;
+          initDyn[dOff + 5] = 0;
+        }
+
+        var dynVbo = [gl.createBuffer(), gl.createBuffer()];
+        gl.bindBuffer(gl.ARRAY_BUFFER, dynVbo[0]);
+        gl.bufferData(gl.ARRAY_BUFFER, initDyn, gl.DYNAMIC_COPY);
+        gl.bindBuffer(gl.ARRAY_BUFFER, dynVbo[1]);
+        gl.bufferData(gl.ARRAY_BUFFER, initDyn.byteLength, gl.DYNAMIC_COPY);
+
+        var quadVerts = new Float32Array([
+          -1, -1,  1, -1,  1,  1,
+          -1, -1,  1,  1, -1,  1
+        ]);
+        var quadVbo = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, quadVbo);
+        gl.bufferData(gl.ARRAY_BUFFER, quadVerts, gl.STATIC_DRAW);
+        gl.bindBuffer(gl.ARRAY_BUFFER, null);
+
+        var simLocStatic = gl.getAttribLocation(simProg, 'a_static');
+        var simLocPosVel = gl.getAttribLocation(simProg, 'a_posVel');
+        var simLocState = gl.getAttribLocation(simProg, 'a_state');
+
+        var simVao = [gl.createVertexArray(), gl.createVertexArray()];
+        for (var vi = 0; vi < 2; vi++) {
+          gl.bindVertexArray(simVao[vi]);
+          gl.bindBuffer(gl.ARRAY_BUFFER, staticVbo);
+          gl.enableVertexAttribArray(simLocStatic);
+          gl.vertexAttribPointer(simLocStatic, 4, gl.FLOAT, false, 16, 0);
+          gl.vertexAttribDivisor(simLocStatic, 0);
+
+          gl.bindBuffer(gl.ARRAY_BUFFER, dynVbo[vi]);
+          gl.enableVertexAttribArray(simLocPosVel);
+          gl.vertexAttribPointer(simLocPosVel, 4, gl.FLOAT, false, 24, 0);
+          gl.vertexAttribDivisor(simLocPosVel, 0);
+          gl.enableVertexAttribArray(simLocState);
+          gl.vertexAttribPointer(simLocState, 2, gl.FLOAT, false, 24, 16);
+          gl.vertexAttribDivisor(simLocState, 0);
+          gl.bindVertexArray(null);
+        }
+
+        var drawLocCorner = gl.getAttribLocation(drawProg, 'a_corner');
+        var drawLocStatic = gl.getAttribLocation(drawProg, 'a_static');
+        var drawLocPosVel = gl.getAttribLocation(drawProg, 'a_posVel');
+        var drawLocState = gl.getAttribLocation(drawProg, 'a_state');
+
+        var drawVao = [gl.createVertexArray(), gl.createVertexArray()];
+        for (var di = 0; di < 2; di++) {
+          gl.bindVertexArray(drawVao[di]);
+          gl.bindBuffer(gl.ARRAY_BUFFER, quadVbo);
+          gl.enableVertexAttribArray(drawLocCorner);
+          gl.vertexAttribPointer(drawLocCorner, 2, gl.FLOAT, false, 0, 0);
+          gl.vertexAttribDivisor(drawLocCorner, 0);
+
+          gl.bindBuffer(gl.ARRAY_BUFFER, staticVbo);
+          gl.enableVertexAttribArray(drawLocStatic);
+          gl.vertexAttribPointer(drawLocStatic, 4, gl.FLOAT, false, 16, 0);
+          gl.vertexAttribDivisor(drawLocStatic, 1);
+
+          gl.bindBuffer(gl.ARRAY_BUFFER, dynVbo[di]);
+          gl.enableVertexAttribArray(drawLocPosVel);
+          gl.vertexAttribPointer(drawLocPosVel, 4, gl.FLOAT, false, 24, 0);
+          gl.vertexAttribDivisor(drawLocPosVel, 1);
+          gl.enableVertexAttribArray(drawLocState);
+          gl.vertexAttribPointer(drawLocState, 2, gl.FLOAT, false, 24, 16);
+          gl.vertexAttribDivisor(drawLocState, 1);
+          gl.bindVertexArray(null);
+        }
+        gl.bindBuffer(gl.ARRAY_BUFFER, null);
+
+        var tfObj = gl.createTransformFeedback();
+        var readIdx = 0;
+        var writeIdx = 1;
+
+        var uSim = {
+          nm: gl.getUniformLocation(simProg, 'u_nm'),
+          lim: gl.getUniformLocation(simProg, 'u_lim'),
+          aspectScale: gl.getUniformLocation(simProg, 'u_aspectScale'),
+          pull: gl.getUniformLocation(simProg, 'u_pull'),
+          dampStep: gl.getUniformLocation(simProg, 'u_dampStep'),
+          homePull: gl.getUniformLocation(simProg, 'u_homePull'),
+          scatterKick: gl.getUniformLocation(simProg, 'u_scatterKick'),
+          phase: gl.getUniformLocation(simProg, 'u_phase'),
+          maxR: gl.getUniformLocation(simProg, 'u_maxR'),
+          sw: gl.getUniformLocation(simProg, 'u_sw[0]'),
+          mw: gl.getUniformLocation(simProg, 'u_mw[0]')
+        };
+
+        var uDraw = {
+          ndcScale: gl.getUniformLocation(drawProg, 'u_ndcScale'),
+          invHalfViewportPx: gl.getUniformLocation(drawProg, 'u_invHalfViewportPx'),
+          invAspect: gl.getUniformLocation(drawProg, 'u_invAspect'),
+          maxR: gl.getUniformLocation(drawProg, 'u_maxR'),
+          flow: gl.getUniformLocation(drawProg, 'u_flow'),
+          sizeBoost: gl.getUniformLocation(drawProg, 'u_sizeBoost'),
+          alphas: gl.getUniformLocation(drawProg, 'u_alphas'),
+          colorMode: gl.getUniformLocation(drawProg, 'u_colorMode'),
+          idlePhase: gl.getUniformLocation(drawProg, 'u_idlePhase'),
+          idleMix: gl.getUniformLocation(drawProg, 'u_idleMix'),
+          sw: gl.getUniformLocation(drawProg, 'u_sw[0]'),
+          mw: gl.getUniformLocation(drawProg, 'u_mw[0]')
+        };
+
+        var swData = new Float32Array(6);
+        var mwData = new Float32Array(9);
+        var simPassesRun = 0;
+        var simPassesSkipped = 0;
+
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.clearColor(0.0, 0.0, 0.0, 1.0);
+
+        function packWaveUniforms(st) {
+          var swList = st.shockwaves;
+          var mwList = st.melodyWaves;
+          for (var w = 0; w < 3; w++) {
+            var wOff = w * 2;
+            if (w < swList.length) {
+              swData[wOff] = swList[w].radius;
+              swData[wOff + 1] = swList[w].strength;
+            } else {
+              swData[wOff] = 0;
+              swData[wOff + 1] = 0;
+            }
+            var mOff = w * 3;
+            if (w < mwList.length) {
+              mwData[mOff] = mwList[w].radius;
+              mwData[mOff + 1] = mwList[w].strength;
+              mwData[mOff + 2] = mwList[w].hueShift;
+            } else {
+              mwData[mOff] = 0;
+              mwData[mOff + 1] = 0;
+              mwData[mOff + 2] = 0;
+            }
+          }
+        }
+
+        function runSimPass(st, dt, scatterBoost, scaleX, scaleY) {
+          var pi = Math.PI;
+          var dtScale = clamp(dt * 60, 0.25, 1.8);
+          var pull = clamp(dt * 26.0, 0.22, 0.52);
+          var dampStep = Math.pow(0.52, dtScale);
+          var homePull = 1 - Math.exp(-dt * 0.65);
+          var kick = scatterBoost > 0.02 ? scatterBoost * 0.006 * dtScale : 0;
+
+          gl.useProgram(simProg);
+          gl.uniform2f(uSim.nm, st.smoothN * pi, st.smoothM * pi);
+          gl.uniform2f(uSim.lim, st.aspectX * 1.01, st.aspectY * 1.01);
+          gl.uniform2f(uSim.aspectScale, scaleX, scaleY);
+          gl.uniform1f(uSim.pull, pull);
+          gl.uniform1f(uSim.dampStep, dampStep);
+          gl.uniform1f(uSim.homePull, homePull);
+          gl.uniform1f(uSim.scatterKick, kick);
+          gl.uniform1f(uSim.phase, st.phase);
+          gl.uniform1f(uSim.maxR, Math.max(1.0, st.maxR));
+          gl.uniform2fv(uSim.sw, swData);
+          gl.uniform3fv(uSim.mw, mwData);
+
+          gl.enable(gl.RASTERIZER_DISCARD);
+          gl.bindVertexArray(simVao[readIdx]);
+          gl.bindBuffer(gl.ARRAY_BUFFER, null);
+          gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, tfObj);
+          gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, dynVbo[writeIdx]);
+          gl.beginTransformFeedback(gl.POINTS);
+          gl.drawArrays(gl.POINTS, 0, PARTICLE_COUNT);
+          gl.endTransformFeedback();
+          gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, null);
+          gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, null);
+          gl.bindVertexArray(null);
+          gl.disable(gl.RASTERIZER_DISCARD);
+
+          var tmp = readIdx;
+          readIdx = writeIdx;
+          writeIdx = tmp;
+          simPassesRun += 1;
+        }
+
+        return {
+          kind: 'webgl2-tf',
+          setViewport: function (pw, ph) {
+            gl.viewport(0, 0, pw, ph);
+          },
+          warmStart: function (st, steps) {
+            packWaveUniforms(st);
+            for (var s = 0; s < steps; s++) {
+              runSimPass(st, 1 / 60, 0, 1.0, 1.0);
+            }
+          },
+          draw: function (st, cssW, cssH, dpr, dt, skipSim) {
+            packWaveUniforms(st);
+
+            if (st.pendingResizePasses > 0) {
+              var sx = st.pendingAspectScaleX;
+              var sy = st.pendingAspectScaleY;
+              st.pendingAspectScaleX = 1.0;
+              st.pendingAspectScaleY = 1.0;
+              runSimPass(st, 1 / 60, 0, sx, sy);
+              var rem = st.pendingResizePasses - 1;
+              st.pendingResizePasses = 0;
+              for (var r = 0; r < rem; r++) {
+                runSimPass(st, 1 / 60, 0, 1.0, 1.0);
+              }
+            } else if (skipSim) {
+              simPassesSkipped += 1;
+            } else {
+              runSimPass(st, dt, st.scatterBoost, 1.0, 1.0);
+            }
+
+            var pw = canvas.width;
+            var ph = canvas.height;
+            gl.clear(gl.COLOR_BUFFER_BIT);
+
+            var bassScale = 1 + st.smoothBass * 0.035 + st.smoothKick * 0.025;
+            var unitR = st.unitR * bassScale;
+            var scaleX = (unitR * 2) / Math.max(1, cssW);
+            var scaleY = (unitR * 2) / Math.max(1, cssH);
+
+            var dim = lerp(1.0, 0.72, st.idleMix);
+            var sizeBoost = (1 + st.smoothKick * 0.16 + st.smoothEnergy * 0.06) * st.resScale * dpr;
+            var coreAlpha = clamp((0.92 + st.smoothEnergy * 0.08) * dim, 0, 1);
+            var softAlpha = (0.22 + st.smoothEnergy * 0.10) * dim;
+            var cmIdx = st.colorMode === 'radial' ? 1 : (st.colorMode === 'angular' ? 2 : 0);
+
+            gl.useProgram(drawProg);
+            gl.uniform2f(uDraw.ndcScale, scaleX, scaleY);
+            gl.uniform2f(uDraw.invHalfViewportPx, 2.0 / Math.max(1, pw), 2.0 / Math.max(1, ph));
+            gl.uniform2f(uDraw.invAspect, 1 / Math.max(0.5, st.aspectX), 1 / Math.max(0.5, st.aspectY));
+            gl.uniform1f(uDraw.maxR, Math.max(1.0, st.maxR));
+            gl.uniform1f(uDraw.flow, st.rainbowFlow);
+            gl.uniform1f(uDraw.sizeBoost, sizeBoost);
+            gl.uniform2f(uDraw.alphas, coreAlpha, softAlpha);
+            gl.uniform1i(uDraw.colorMode, cmIdx);
+            gl.uniform1f(uDraw.idlePhase, st.phase);
+            gl.uniform1f(uDraw.idleMix, st.idleMix);
+            gl.uniform2fv(uDraw.sw, swData);
+            gl.uniform3fv(uDraw.mw, mwData);
+
+            gl.bindVertexArray(drawVao[readIdx]);
+            gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, PARTICLE_COUNT);
+            gl.bindVertexArray(null);
+          },
+          getStats: function () {
+            return { simPassesRun: simPassesRun, simPassesSkipped: simPassesSkipped };
+          }
+        };
+      }
+
+      // Lightweight Canvas 2D fallback only when WebGL2 Transform Feedback is unavailable
+      function createCanvas2DFallback(canvas, staticData, formState) {
+        var ctx = canvas.getContext('2d', { alpha: false });
+        if (!ctx) return null;
+
+        var px = new Float32Array(PARTICLE_COUNT);
+        var py = new Float32Array(PARTICLE_COUNT);
+        var vx = new Float32Array(PARTICLE_COUNT);
+        var vy = new Float32Array(PARTICLE_COUNT);
+        var err = new Float32Array(PARTICLE_COUNT);
+        var huePhase = new Float32Array(PARTICLE_COUNT);
+        var waveShift = new Float32Array(PARTICLE_COUNT);
+        var headCore = new Int32Array(HUE_BINS);
+        var headSoft = new Int32Array(HUE_BINS);
+        var nextArr = new Int32Array(PARTICLE_COUNT);
+        var simPassesRun = 0;
+        var simPassesSkipped = 0;
+
+        var limX0 = formState.aspectX * 1.01;
+        var limY0 = formState.aspectY * 1.01;
+        for (var i = 0; i < PARTICLE_COUNT; i++) {
+          px[i] = staticData[i * 4] * limX0;
+          py[i] = staticData[i * 4 + 1] * limY0;
+          err[i] = 1.0;
+        }
+
+        function stepCPU(st, dt, scatterBoost) {
+          var pi = Math.PI;
+          var n = st.smoothN * pi;
+          var m = st.smoothM * pi;
+          var dtScale = clamp(dt * 60, 0.25, 1.8);
+          var pull = clamp(dt * 26.0, 0.22, 0.52);
+          var dampStep = Math.pow(0.52, dtScale);
+          var homePull = 1 - Math.exp(-dt * 0.65);
+          var ax = st.aspectX, ay = st.aspectY;
+          var maxR = Math.max(1.0, st.maxR);
+          var limX = ax * 1.01, limY = ay * 1.01;
+          var radialSpan = 1.05 / maxR;
+          var invAx = 1 / Math.max(0.5, ax), invAy = 1 / Math.max(0.5, ay);
+          var inv2Pi = 1 / (Math.PI * 2);
+          var swList = st.shockwaves, mwList = st.melodyWaves;
+
+          for (var j = 0; j < PARTICLE_COUNT; j++) {
+            var x = px[j], y = py[j];
+            var cnx = Math.cos(n * x), snx = Math.sin(n * x);
+            var cmy = Math.cos(m * y), smy = Math.sin(m * y);
+            var cmx = Math.cos(m * x), smx = Math.sin(m * x);
+            var cny = Math.cos(n * y), sny = Math.sin(n * y);
+            var f0 = cnx * cmy - cmx * cny;
+            var fx = -n * snx * cmy + m * smx * cny;
+            var fy = -m * cnx * smy + n * cmx * sny;
+            var magSq = fx * fx + fy * fy + 0.22;
+
+            vx[j] = vx[j] * dampStep + clamp((-f0 * fx) / magSq, -0.18, 0.18) * pull;
+            vy[j] = vy[j] * dampStep + clamp((-f0 * fy) / magSq, -0.18, 0.18) * pull;
+            x += vx[j] + (staticData[j * 4] * limX - x) * homePull;
+            y += vy[j] + (staticData[j * 4 + 1] * limY - y) * homePull;
+
+            var rad = Math.sqrt(x * x + y * y);
+            var rDisp = 0, cHue = 0;
+            for (var w = 0; w < swList.length; w++) {
+              var diff = Math.abs(rad - swList[w].radius);
+              if (diff < 0.08 * maxR) rDisp += (1 - diff / (0.08 * maxR)) * swList[w].strength * 0.032;
+            }
+            for (var mw = 0; mw < mwList.length; mw++) {
+              var md = Math.abs(rad - mwList[mw].radius);
+              if (md < 0.14 * maxR) cHue += (1 - md / (0.14 * maxR)) * mwList[mw].strength * mwList[mw].hueShift;
+            }
+            waveShift[j] = rDisp;
+
+            if (scatterBoost > 0.02) {
+              var k = scatterBoost * 0.006 * dtScale;
+              x += Math.cos(st.phase * 1.9 + j * 0.37) * k;
+              y += Math.sin(st.phase * 1.9 + j * 0.53) * k;
+            }
+            x = clamp(x, -limX, limX);
+            y = clamp(y, -limY, limY);
+            px[j] = x;
+            py[j] = y;
+            err[j] = Math.abs(f0);
+
+            var shimmer = (staticData[j * 4 + 2] - 0.5) * 0.03;
+            var hp = st.colorMode === 'radial'
+              ? rad * radialSpan - st.rainbowFlow + shimmer + cHue
+              : (st.colorMode === 'angular'
+                ? Math.atan2(y, x) * inv2Pi + rad * (0.16 / maxR) + st.rainbowFlow + shimmer + cHue
+                : (x * invAx * 0.78 + y * invAy * 0.62) * 0.48 + st.rainbowFlow + shimmer + cHue);
+            huePhase[j] = hp - Math.floor(hp);
+          }
+          simPassesRun += 1;
+        }
+
+        return {
+          kind: '2d',
+          setViewport: function () {},
+          warmStart: function (st, steps) {
+            for (var s = 0; s < steps; s++) stepCPU(st, 1 / 60, 0);
+          },
+          draw: function (st, cssW, cssH, dpr, dt, skipSim) {
+            if (skipSim) simPassesSkipped += 1;
+            else stepCPU(st, dt, st.scatterBoost);
+
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            ctx.fillStyle = '#000000';
+            ctx.fillRect(0, 0, cssW, cssH);
+
+            var bassScale = 1 + st.smoothBass * 0.035 + st.smoothKick * 0.025;
+            var unitR = st.unitR * bassScale;
+            var cx = st.cx, cy = st.cy;
+            for (var b = 0; b < HUE_BINS; b++) { headCore[b] = -1; headSoft[b] = -1; }
+            for (var i = 0; i < PARTICLE_COUNT; i++) {
+              var bin = Math.floor(huePhase[i] * HUE_BINS) % HUE_BINS;
+              if (bin < 0) bin += HUE_BINS;
+              if (err[i] < 0.14) { nextArr[i] = headCore[bin]; headCore[bin] = i; }
+              else { nextArr[i] = headSoft[bin]; headSoft[bin] = i; }
+            }
+
+            var dim = lerp(1.0, 0.72, st.idleMix);
+            var sizeBoost = (1 + st.smoothKick * 0.16 + st.smoothEnergy * 0.06) * st.resScale;
+            var tau = Math.PI * 2;
+            var hasIdleSway = st.idleMix > 0.001;
+            var idlePhase = st.phase;
+            var idleMix = st.idleMix;
+
+            function drawDot2D(idx, baseScale) {
+              var sIdx = idx * 4;
+              var seedVal = staticData[sIdx + 2];
+              var gx = px[idx], gy = py[idx];
+              if (hasIdleSway) {
+                var idxSeed = seedVal * tau;
+                var rad = Math.hypot(gx, gy);
+                var breath = 1 + Math.sin(idlePhase * 0.85 + rad * 1.6) * 0.012 * idleMix;
+                gx *= breath;
+                gy *= breath;
+                gx += Math.cos(idlePhase * 1.15 + idxSeed + gy * 2.4) * 0.0065 * idleMix;
+                gy += Math.sin(idlePhase * 1.05 + idxSeed * 1.3 + gx * 2.4) * 0.0065 * idleMix;
+              }
+              var pulse = hasIdleSway ? (1 + Math.sin(idlePhase * 1.35 + seedVal * tau) * 0.08 * idleMix) : 1;
+              var r = Math.max(0.9, 0.5 * staticData[sIdx + 3] * baseScale * sizeBoost * pulse);
+              var sx = cx + gx * unitR, sy = cy - gy * unitR;
+              ctx.moveTo(sx + r, sy);
+              ctx.arc(sx, sy, r, 0, tau);
+            }
+
+            ctx.globalAlpha = (0.22 + st.smoothEnergy * 0.10) * dim;
+            for (var bs = 0; bs < HUE_BINS; bs++) {
+              var idxS = headSoft[bs];
+              if (idxS === -1) continue;
+              ctx.fillStyle = RAINBOW_SOFT[bs];
+              ctx.beginPath();
+              while (idxS !== -1) {
+                drawDot2D(idxS, 0.72);
+                idxS = nextArr[idxS];
+              }
+              ctx.fill();
+            }
+
+            ctx.globalAlpha = clamp((0.92 + st.smoothEnergy * 0.08) * dim, 0, 1);
+            for (var bc = 0; bc < HUE_BINS; bc++) {
+              var idxC = headCore[bc];
+              if (idxC === -1) continue;
+              ctx.fillStyle = RAINBOW_CORE[bc];
+              ctx.beginPath();
+              while (idxC !== -1) {
+                drawDot2D(idxC, 1.0);
+                idxC = nextArr[idxC];
+              }
+              ctx.fill();
+            }
+            ctx.globalAlpha = 1;
+          },
+          getStats: function () {
+            return { simPassesRun: simPassesRun, simPassesSkipped: simPassesSkipped };
+          }
+        };
+      }
+
+      var canvas = document.getElementById('stage');
+      var formState = createFormState();
+      var dspState = createLivelyDSPState();
+      var sectionState = createSectionState();
+      var staticData = buildStaticParticleData(PARTICLE_COUNT);
+
+      var cssW = 1280;
+      var cssH = 720;
+      var dpr = 1;
+      var renderer = null;
+
+      function handleResize() {
+        cssW = Math.max(64, window.innerWidth || 1280);
+        cssH = Math.max(64, window.innerHeight || 720);
+        dpr = Math.min(2, window.devicePixelRatio || 1);
+        canvas.width = Math.round(cssW * dpr);
+        canvas.height = Math.round(cssH * dpr);
+        updateViewportAspect(formState, cssW, cssH);
+        if (renderer) {
+          renderer.setViewport(canvas.width, canvas.height);
+        }
+      }
+
+      handleResize();
+      formState.pendingResizePasses = 0;
+      formState.pendingAspectScaleX = 1.0;
+      formState.pendingAspectScaleY = 1.0;
+      renderer =
+        createWebGL2TFRenderer(canvas, staticData, formState) ||
+        createCanvas2DFallback(canvas, staticData, formState);
+      if (renderer) {
+        renderer.setViewport(canvas.width, canvas.height);
+        renderer.warmStart(formState, 36);
+      }
+
+      var lastFeatures = dspState.featuresOut;
+      var lastAudioCallbackMs = 0;
+      var isPaused = false;
+      var rafId = 0;
+      var lastFrameMs = performance.now();
+      var lastRenderedMs = 0;
+      var framesRendered = 0;
+
+      window.livelyAudioListener = function (audioArray) {
+        var now = performance.now();
+        var dtAudio = lastAudioCallbackMs > 0 ? (now - lastAudioCallbackMs) / 1000 : 1 / 60;
+        lastAudioCallbackMs = now;
+        lastFeatures = analyzeLivelyAudio(audioArray, dtAudio, dspState);
+        var trans = updateOnlineSection(sectionState, lastFeatures, clamp(dtAudio, 0.005, 0.08));
+        if (trans) {
+          applySectionTransition(formState, trans);
+        }
+      };
+
+      window.livelyWallpaperPlaybackChanged = function (data) {
+        var nextPaused = !!(data && data.IsPaused);
+        if (nextPaused === isPaused) return;
+        isPaused = nextPaused;
+        if (!isPaused && !document.hidden) {
+          lastFrameMs = performance.now();
+          lastRenderedMs = 0;
+          scheduleNextFrame();
+        }
+      };
+
+      document.addEventListener('visibilitychange', function () {
+        if (!document.hidden && !isPaused) {
+          lastFrameMs = performance.now();
+          scheduleNextFrame();
+        }
+      });
+
+      window.addEventListener('resize', handleResize);
+
+      window.__stageMetrics = function () {
+        var st = renderer ? renderer.getStats() : { simPassesRun: 0, simPassesSkipped: 0 };
+        return {
+          particleCount: PARTICLE_COUNT,
+          renderer: renderer ? renderer.kind : 'none',
+          activeK: formState.activeK,
+          classicN: formState.classicN,
+          classicM: formState.classicM,
+          colorMode: formState.colorMode,
+          energyState: lastFeatures.isSilent ? 'IDLE' : 'ACTIVE',
+          sectionLabel: sectionState.sectionLabel,
+          aspectX: formState.aspectX,
+          aspectY: formState.aspectY,
+          resScale: formState.resScale,
+          isPaused: isPaused,
+          framesRendered: framesRendered,
+          simPassesRun: st.simPassesRun,
+          simPassesSkipped: st.simPassesSkipped
+        };
+      };
+
+      function tick(now) {
+        rafId = 0;
+        if (isPaused || document.hidden) return;
+
+        if (lastAudioCallbackMs > 0 && now - lastAudioCallbackMs > SILENCE_HOLD_SEC * 1000) {
+          var staleDt = (now - lastAudioCallbackMs) / 1000;
+          if (staleDt > SILENCE_HOLD_SEC) {
+            dspState.silenceSec = SILENCE_HOLD_SEC + 0.1;
+            lastFeatures.isSilent = true;
+            lastFeatures.energy = 0;
+            lastFeatures.bass = 0;
+            lastFeatures.mid = 0;
+            lastFeatures.high = 0;
+            lastFeatures.kickPulse = 0;
+            lastFeatures.isBeat = false;
+          }
+        }
+
+        if (lastFeatures.isSilent && lastRenderedMs > 0 && (now - lastRenderedMs) < IDLE_FRAME_INTERVAL_MS) {
+          scheduleNextFrame();
+          return;
+        }
+
+        var dt = clamp((now - lastFrameMs) / 1000, 0.001, 0.05);
+        lastFrameMs = now;
+        lastRenderedMs = now;
+
+        updateVisualState(formState, lastFeatures, dt);
+        var skipSim = formState.idleSettledFrames >= 12;
+        if (renderer) {
+          renderer.draw(formState, cssW, cssH, dpr, dt, skipSim);
+        }
+        framesRendered += 1;
+        scheduleNextFrame();
+      }
+
+      function scheduleNextFrame() {
+        if (rafId || isPaused || document.hidden) return;
+        rafId = window.requestAnimationFrame(tick);
+      }
+
+      if (renderer) {
+        renderer.draw(formState, cssW, cssH, dpr, 1 / 60, false);
+        framesRendered = 1;
+      }
+      scheduleNextFrame();
+    })();
+  </script>
+</body>
+</html>
