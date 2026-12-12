@@ -6,7 +6,7 @@
 
 ---
 
-## 發布套件清單 (`v1.0.0`)
+## 發布套件清單
 
 本倉庫採單一 `main` 分支架構，各舞台分資料夾維護並對應獨立的 GitHub Release 標籤：
 
@@ -15,7 +15,7 @@
 | `Lively_ILLIT_Logo_Stage_v1.0.0.zip` | `illit-v1.0.0` | 通用 Logo 舞台 | ILLIT `:II:+` 7 區塊／5 視覺單元柔霧彩虹舞台，具四層決定論編舞、四邊流光、空心追光與 2D R2 背景漣漪 | [`stages/illit/index.html`](stages/illit/index.html) |
 | `Lively_BABYMONSTER_BM_Stage_v1.0.0.zip` | `babymonster-bm-v1.0.0` | 通用 Logo 舞台 | BABYMONSTER 4 筆畫幾何 `BM` 圖徽（`Path2D` 三次貝茲曲線），支援 `B ↔ M` 與三段編舞 | [`stages/babymonster_bm/index.html`](stages/babymonster_bm/index.html) |
 | `Lively_BABYMONSTER_Full_Stage_v1.0.0.zip` | `babymonster-full-v1.0.0` | 通用 Logo 舞台 | BABYMONSTER 12 區塊裂 `O` 全名橫幅（11 邏輯單元），支援 `BABY ↔ MONSTER` 與 `BABY → MON → STER` 編舞 | [`stages/babymonster_full/index.html`](stages/babymonster_full/index.html) |
-| `Lively_Rainbow_Lattice_Stage_v1.0.0.zip` | `rainbow-lattice-v1.0.0` | 通用粒子舞台 | 零旋轉全螢幕比例 2,800 顆銳利圓點彩虹沙粒，採 WebGL2 Transform Feedback 全 GPU 管線與樂段 `K` 階切換 | [`stages/rainbow_lattice/index.html`](stages/rainbow_lattice/index.html) |
+| `Lively_Rainbow_Lattice_Stage_v1.0.1.zip` | `rainbow-lattice-v1.0.1` | 通用粒子舞台 | 零旋轉全螢幕比例 2,800 顆銳利圓點彩虹沙粒，採 WebGL2 Transform Feedback 全 GPU 管線與樂段 `K` 階切換 | [`stages/rainbow_lattice/index.html`](stages/rainbow_lattice/index.html) |
 | `Lively_BABYMONSTER_Full_CHOOM_Special_v1.0.0.zip` | `choom-special-v1.0.0` | 單曲特製版 | 對應 BABYMONSTER〈CHOOM〉（`120.000 BPM`）之首音起跑完整時間軸劇本；僅含純前端程式碼，不含任何音檔 | [`special/babymonster_full_choom/index.html`](special/babymonster_full_choom/index.html) |
 
 ---
@@ -79,8 +79,8 @@ https://github.com/user-attachments/assets/646d0419-dab3-4803-abad-648ee4cf6f51
 ### 2. Rainbow Lattice 舞台（`stages/rainbow_lattice`）
 - **WebGL2 Transform Feedback 全 GPU 管線**：透過 `simProg` 雙緩衝於 GPU 端運算座標與收斂、`drawProg` 實例化繪製，零每幀 `bufferSubData` 上傳，音訊與樂段狀態分析皆採用預配置緩衝重用物件。
 - **零旋轉全螢幕比例晶格**：以 2,800 顆銳利圓點彩虹沙粒（`baseDiam` `2.8–5.0` CSS px 搭配 `resScale` `0.85–1.20`）延展至 100% 螢幕比例（`+1%` 超掃描貼齊四邊），支援斜向／放射／環形 360° 漸層與樂段 `K` 階切換（預設 `K = 7`）。
-- **高更新率中央防推空**：節拍漣漪位移僅於 `drawProg` 繪製期瞬時套用，不累加回底層粒子座標，避免 144Hz 連續強節拍下畫面中央粒子被推空。
-- **待機省電機制**：進入 `IDLE` 並收斂穩定後略過 Pass 1 模擬演算，僅由 `drawProg` 以約 60 FPS 維持呼吸、波浪搖曳與半徑微脈動。
+- **高更新率中央防推空與連續擴散**：節拍漣漪位移僅於 `drawProg` 繪製期瞬時套用（疊加封頂 `0.085`），搭配獨立波池支援最多 16 道低音震波與 8 道旋律波並存，密集重拍下外圈震波仍可一路擴散不收回。
+- **平滑慣性減速與待機省電**：音訊停止後先經非對稱包絡平滑減速過渡至待機呼吸，待完全收斂後才啟用 60 FPS 節流與略過 Pass 1 模擬演算。
 
 ### 3. 單曲時間軸特製版（`special/babymonster_full_choom`）
 - **純前端程式碼**：不含任何版權音檔，須搭配原曲音訊（BABYMONSTER〈CHOOM〉、`120.000 BPM`）播放使用。

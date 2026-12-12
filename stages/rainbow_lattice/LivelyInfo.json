@@ -1,6 +1,6 @@
 {
-  "AppVersion": "1.0.0.0",
-  "Title": "Rainbow Lattice Stage (v1.0.0)",
+  "AppVersion": "1.0.1.0",
+  "Title": "Rainbow Lattice Stage (v1.0.1)",
   "Thumbnail": "assets/preview.png",
   "Preview": "assets/preview.png",
   "Desc": "純黑 OLED 全螢幕比例零旋轉彩虹方陣（2,800 顆銳利圓點彩虹沙粒、WebGL2 Transform Feedback 全 GPU 零上傳運算與樂段切換）",

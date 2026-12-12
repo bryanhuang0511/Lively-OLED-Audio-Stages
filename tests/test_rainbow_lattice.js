@@ -499,6 +499,231 @@ async function runHeadlessTests() {
       console.log('[preview-saved]', PREVIEW_PATH);
     }
 
+    // 4.6. Dense bass & melody wave continuity test (no 180Hz duplicate spawn, no retract/eviction)
+    const denseWaveCheck = await cdp.evalJS(`(() => {
+      const realNow = performance.now.bind(performance);
+      let virtualNow = realNow();
+      performance.now = () => virtualNow;
+      window.__holdStageRAF = true;
+
+      const stepRAF = (dtMs) => {
+        virtualNow += dtMs;
+        if (typeof window.__lastStageRAF === 'function') {
+          const cb = window.__lastStageRAF;
+          window.__lastStageRAF = null;
+          cb(virtualNow);
+        }
+      };
+
+      const quietArr = new Float32Array(128);
+      quietArr[10] = 0.03;
+      for (let i = 0; i < 40; i++) {
+        virtualNow += 50;
+        window.livelyAudioListener(quietArr);
+        stepRAF(0);
+      }
+
+      const preCount = window.__stageMetrics().shockwaveCount;
+
+      const kickArr = new Float32Array(128);
+      for (let i = 0; i <= 5; i++) kickArr[i] = 1.25;
+      for (let i = 6; i <= 14; i++) kickArr[i] = 0.75;
+      kickArr[16] = 0.45;
+
+      virtualNow += 30;
+      window.livelyAudioListener(kickArr);
+      for (let f = 0; f < 6; f++) {
+        stepRAF(5.55);
+      }
+      const afterSingleBeat180HzCount = window.__stageMetrics().shockwaveCount;
+
+      for (let i = 0; i < 40; i++) {
+        virtualNow += 50;
+        window.livelyAudioListener(quietArr);
+        stepRAF(0);
+      }
+
+      let peakShockwaveCount = 0;
+      let peakMelodyWaveCount = 0;
+      let trackedRadius = 0;
+      let maxObservedRadius = 0;
+      let monotonicBroken = false;
+      let evictedEarly = false;
+
+      for (let step = 0; step < 48; step++) {
+        const arr = new Float32Array(128);
+        const isKickStep = (step % 6) === 0;
+        if (isKickStep) {
+          for (let i = 0; i <= 5; i++) arr[i] = 1.3;
+          for (let i = 6; i <= 14; i++) arr[i] = 0.85;
+        } else {
+          for (let i = 0; i <= 14; i++) arr[i] = 0.04;
+        }
+        arr[(step % 2 === 0) ? 16 : 36] = 0.50;
+
+        virtualNow += 15;
+        window.livelyAudioListener(arr);
+        stepRAF(0);
+        stepRAF(15);
+
+        const m = window.__stageMetrics();
+        if (m.shockwaveCount > peakShockwaveCount) peakShockwaveCount = m.shockwaveCount;
+        if (m.melodyWaveCount > peakMelodyWaveCount) peakMelodyWaveCount = m.melodyWaveCount;
+
+        if (m.shockwaveRadii.length > 0) {
+          const oldestR = m.shockwaveRadii[0];
+          if (oldestR > maxObservedRadius) maxObservedRadius = oldestR;
+          if (trackedRadius > 0 && trackedRadius < 1.5) {
+            if (oldestR <= trackedRadius) {
+              monotonicBroken = true;
+            }
+          }
+          trackedRadius = oldestR;
+        } else if (trackedRadius > 0 && trackedRadius < 1.5) {
+          evictedEarly = true;
+        }
+      }
+
+      performance.now = realNow;
+      window.__holdStageRAF = false;
+      if (typeof window.__lastStageRAF === 'function') {
+        window.__origRAF(window.__lastStageRAF);
+      }
+      return {
+        preCount,
+        afterSingleBeat180HzCount,
+        peakShockwaveCount,
+        peakMelodyWaveCount,
+        maxObservedRadius,
+        monotonicBroken,
+        evictedEarly
+      };
+    })()`);
+    console.log('[dense-wave-continuity]', JSON.stringify(denseWaveCheck));
+    assert.strictEqual(denseWaveCheck.preCount, 0, 'Pre-test shockwaveCount should drain to 0');
+    assert.strictEqual(denseWaveCheck.afterSingleBeat180HzCount, 1,
+      `180Hz frames on one beat must spawn exactly 1 shockwave, got ${denseWaveCheck.afterSingleBeat180HzCount}`);
+    assert(denseWaveCheck.peakShockwaveCount >= 4,
+      `Dense bass must allow >=4 simultaneous shockwaves, got ${denseWaveCheck.peakShockwaveCount}`);
+    assert(denseWaveCheck.peakMelodyWaveCount >= 2,
+      `Expected simultaneous melody waves during stress test, got ${denseWaveCheck.peakMelodyWaveCount}`);
+    assert(denseWaveCheck.maxObservedRadius >= 1.5,
+      `Shockwave must expand past radius 1.5 without eviction, got ${denseWaveCheck.maxObservedRadius}`);
+    assert.strictEqual(denseWaveCheck.monotonicBroken, false,
+      'Tracked outer shockwave radius must expand monotonically without snapping back');
+    assert.strictEqual(denseWaveCheck.evictedEarly, false,
+      'Tracked outer shockwave must not be evicted before reaching outer screen');
+
+    // 4.7. Smooth deceleration transition from ACTIVE -> IDLE (no speed cliff or premature freeze)
+    const smoothIdleCheck = await cdp.evalJS(`(() => {
+      const realNow = performance.now.bind(performance);
+      let virtualNow = realNow();
+      performance.now = () => virtualNow;
+      window.__holdStageRAF = true;
+
+      const stepRAF = (dtMs) => {
+        virtualNow += dtMs;
+        if (typeof window.__lastStageRAF === 'function') {
+          const cb = window.__lastStageRAF;
+          window.__lastStageRAF = null;
+          cb(virtualNow);
+        }
+      };
+
+      const hotArr = new Float32Array(128);
+      for (let i = 0; i <= 5; i++) hotArr[i] = 1.15;
+      for (let i = 6; i <= 32; i++) hotArr[i] = 0.65;
+      for (let i = 60; i < 128; i++) hotArr[i] = 0.90;
+
+      for (let f = 0; f < 30; f++) {
+        hotArr[16] = (f % 2 === 0) ? 0.95 : 0.20;
+        hotArr[36] = (f % 2 === 1) ? 0.95 : 0.20;
+        virtualNow += 16.67;
+        window.livelyAudioListener(hotArr);
+        stepRAF(0);
+      }
+
+      const activePeak = window.__stageMetrics();
+      const zeros = new Float32Array(128);
+      let beforeFlip = activePeak;
+      let atFlip = null;
+      let simSkippedBeforeFlip = activePeak.simPassesSkipped;
+
+      for (let s = 0; s < 70; s++) {
+        virtualNow += 16.67;
+        window.livelyAudioListener(zeros);
+        stepRAF(0);
+        const cur = window.__stageMetrics();
+        if (cur.energyState === 'IDLE') {
+          atFlip = cur;
+          break;
+        }
+        beforeFlip = cur;
+        simSkippedBeforeFlip = cur.simPassesSkipped;
+      }
+
+      for (let s = 0; s < 30; s++) {
+        virtualNow += 16.67;
+        window.livelyAudioListener(zeros);
+        stepRAF(0);
+      }
+      const at500ms = window.__stageMetrics();
+
+      for (let s = 0; s < 150; s++) {
+        virtualNow += 16.67;
+        window.livelyAudioListener(zeros);
+        stepRAF(0);
+      }
+      const at3000ms = window.__stageMetrics();
+
+      for (let s = 0; s < 90; s++) {
+        virtualNow += 16.67;
+        window.livelyAudioListener(zeros);
+        stepRAF(0);
+      }
+      const at4500ms = window.__stageMetrics();
+
+      performance.now = realNow;
+      window.__holdStageRAF = false;
+      if (typeof window.__lastStageRAF === 'function') {
+        window.__origRAF(window.__lastStageRAF);
+      }
+
+      return {
+        activePeakFlow: activePeak.smoothFlowRate,
+        flowBeforeFlip: beforeFlip.smoothFlowRate,
+        speedBeforeFlip: beforeFlip.smoothPhaseSpeed,
+        flowAtFlip: atFlip ? atFlip.smoothFlowRate : -1,
+        speedAtFlip: atFlip ? atFlip.smoothPhaseSpeed : -1,
+        simSkippedDeltaAtFlip: atFlip ? (atFlip.simPassesSkipped - simSkippedBeforeFlip) : -1,
+        flowAt500ms: at500ms.smoothFlowRate,
+        flowAt3000ms: at3000ms.smoothFlowRate,
+        idleMixAt3000ms: at3000ms.idleMix,
+        flowAt4500ms: at4500ms.smoothFlowRate,
+        idleMixAt4500ms: at4500ms.idleMix
+      };
+    })()`);
+    console.log('[smooth-idle-coastdown]', JSON.stringify(smoothIdleCheck));
+    assert(smoothIdleCheck.activePeakFlow > 0.30,
+      `Expected active peak flow > 0.30 before silence, got ${smoothIdleCheck.activePeakFlow}`);
+    assert(smoothIdleCheck.flowAtFlip > 0, 'Silence did not transition to IDLE within 70 steps');
+    assert(Math.abs(smoothIdleCheck.flowAtFlip - smoothIdleCheck.flowBeforeFlip) < 0.04,
+      `Flow cliff detected at ACTIVE->IDLE flip: ${smoothIdleCheck.flowBeforeFlip} -> ${smoothIdleCheck.flowAtFlip}`);
+    assert(Math.abs(smoothIdleCheck.speedAtFlip - smoothIdleCheck.speedBeforeFlip) < 0.12,
+      `Phase speed cliff detected at ACTIVE->IDLE flip: ${smoothIdleCheck.speedBeforeFlip} -> ${smoothIdleCheck.speedAtFlip}`);
+    assert.strictEqual(smoothIdleCheck.simSkippedDeltaAtFlip, 0,
+      'GPU particle simulation must not freeze on the first IDLE frame');
+    assert(smoothIdleCheck.flowAt500ms > 0.12 && smoothIdleCheck.flowAt500ms < smoothIdleCheck.flowBeforeFlip,
+      `Expected smooth mid-coastdown at +500ms, got ${smoothIdleCheck.flowAt500ms}`);
+    assert(smoothIdleCheck.flowAt3000ms < 0.18 && smoothIdleCheck.flowAt3000ms < smoothIdleCheck.flowAt500ms,
+      `Expected continued coast-down at +3000ms, got ${smoothIdleCheck.flowAt3000ms}`);
+    assert(smoothIdleCheck.idleMixAt3000ms > 0.90,
+      `Expected idleMix > 0.90 by +3000ms, got ${smoothIdleCheck.idleMixAt3000ms}`);
+    assert(smoothIdleCheck.flowAt4500ms < 0.095,
+      `Expected flow rate to settle near idle 0.075 by +4500ms, got ${smoothIdleCheck.flowAt4500ms}`);
+    assert(smoothIdleCheck.idleMixAt4500ms > 0.98,
+      `Expected idleMix > 0.98 by +4500ms, got ${smoothIdleCheck.idleMixAt4500ms}`);
+
     // 5. Silence -> IDLE fallback & zero-simulation idle optimization test
     const idleResult = await cdp.evalJS(`(async () => {
       const zeros = new Float32Array(128);

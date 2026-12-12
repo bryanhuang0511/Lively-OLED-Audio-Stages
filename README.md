@@ -6,7 +6,7 @@ Pure `#000000` OLED audio-reactive Lively Wallpaper stage collection (`v1.0.0`) 
 
 ---
 
-## Release Packages (`v1.0.0`)
+## Release Packages
 
 Each stage ships as an independent Lively Wallpaper `.zip` archive with its own GitHub Release tag under this single `main` repository.
 
@@ -15,7 +15,7 @@ Each stage ships as an independent Lively Wallpaper `.zip` archive with its own 
 | `Lively_ILLIT_Logo_Stage_v1.0.0.zip` | `illit-v1.0.0` | Universal Logo Stage | ILLIT `:II:+` 7-block / 5-unit frosted rainbow stage with 4-layer deterministic choreography, 4-edge glow, rim chase, and 2D R2 ripples | [`stages/illit/index.html`](stages/illit/index.html) |
 | `Lively_BABYMONSTER_BM_Stage_v1.0.0.zip` | `babymonster-bm-v1.0.0` | Universal Logo Stage | BABYMONSTER 4-stroke geometric `BM` emblem (`Path2D` cubic Beziers) with `B` vs `M` and 3-part choreography | [`stages/babymonster_bm/index.html`](stages/babymonster_bm/index.html) |
 | `Lively_BABYMONSTER_Full_Stage_v1.0.0.zip` | `babymonster-full-v1.0.0` | Universal Logo Stage | BABYMONSTER 12-block split-`O` full banner (11 logical units) with `BABY ↔ MONSTER` and `BABY → MON → STER` choreography | [`stages/babymonster_full/index.html`](stages/babymonster_full/index.html) |
-| `Lively_Rainbow_Lattice_Stage_v1.0.0.zip` | `rainbow-lattice-v1.0.0` | Universal Particle Stage | Zero-rotation widescreen 2,800 crisp rainbow dot lattice running on a WebGL2 Transform Feedback GPU pipeline with structural `K` switching | [`stages/rainbow_lattice/index.html`](stages/rainbow_lattice/index.html) |
+| `Lively_Rainbow_Lattice_Stage_v1.0.1.zip` | `rainbow-lattice-v1.0.1` | Universal Particle Stage | Zero-rotation widescreen 2,800 crisp rainbow dot lattice running on a WebGL2 Transform Feedback GPU pipeline with structural `K` switching | [`stages/rainbow_lattice/index.html`](stages/rainbow_lattice/index.html) |
 | `Lively_BABYMONSTER_Full_CHOOM_Special_v1.0.0.zip` | `choom-special-v1.0.0` | Special Scripted Stage | Timeline-locked BABYMONSTER full banner choreographed for BABYMONSTER "CHOOM" (`120.000 BPM`); code only, zero bundled audio | [`special/babymonster_full_choom/index.html`](special/babymonster_full_choom/index.html) |
 
 ---
@@ -79,8 +79,8 @@ https://github.com/user-attachments/assets/646d0419-dab3-4803-abad-648ee4cf6f51
 ### 2. Rainbow Lattice Stage (`stages/rainbow_lattice`)
 - **WebGL2 Transform Feedback Pipeline**: Runs particle simulation (`simProg` ping-pong VAO/VBO) and instanced rendering (`drawProg`) on the GPU with zero per-frame `bufferSubData` uploads and pre-allocated audio/structure reuse objects.
 - **Zero-Rotation Widescreen Aspect Lattice**: Renders 2,800 crisp circular rainbow dots (`baseDiam` `2.8–5.0` CSS px, `resScale` `0.85–1.20`) stretched proportionally across `100%` of the viewport (`+1%` overscan) with diagonal, radial, and ring 360° color gradients and structural `K` pattern transitions (default `K = 7`).
-- **Beat Displacement Without Center Voiding**: Beat ripple offsets are applied transiently in the draw shader rather than accumulated back into simulation coordinates, preventing center particle depletion under sustained 144Hz beats.
-- **Idle Power Saving**: Once settled into `IDLE`, Pass 1 simulation is skipped (`simPassesSkipped`) while `drawProg` maintains low-cost ~60 FPS breathing and gentle sway.
+- **Beat Displacement Without Center Voiding**: Beat ripple offsets are applied transiently in the draw shader rather than accumulated back into simulation coordinates, and independent wave pools allow up to 16 concurrent bass shockwaves (8 melody waves) to expand uninterrupted to the edges with capped displacement (`0.085`).
+- **Smooth Coast-Down & Idle Power Saving**: Stopping audio drives an asymmetric exponential coast-down into idle breathing before 60 FPS throttling and Pass 1 simulation skipping (`simPassesSkipped`) engage.
 
 ### 3. Special Scripted Stage (`special/babymonster_full_choom`)
 - **Frontend Code Only**: Contains zero copyrighted audio files; designed to be paired with live playback of BABYMONSTER "CHOOM" (`120.000 BPM`).

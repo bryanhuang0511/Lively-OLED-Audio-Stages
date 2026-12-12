@@ -34,6 +34,8 @@
       var SILENCE_HOLD_SEC = 0.8;
       var WAKE_RMS = 0.004;
       var WAKE_PEAK = 0.012;
+      var MAX_SHOCKWAVES = 16;
+      var MAX_MELODY_WAVES = 8;
 
       var K_TO_SQUARE_NM = {
         3: [1, 3],
@@ -76,6 +78,11 @@
 
       function lerp(a, b, t) {
         return a + (b - a) * t;
+      }
+
+      function smoothAsym(curr, target, dt, tauUp, tauDown) {
+        var tau = target >= curr ? tauUp : tauDown;
+        return lerp(curr, target, 1 - Math.exp(-dt / tau));
       }
 
       function resolveEffectiveK(k) {
@@ -214,7 +221,7 @@
             ((rawBass > dsp.avgBass * 1.38 && bassDelta > 0.045) || peak > 0.62 && bassDelta > 0.08)) {
           isBeat = true;
           dsp.beatCount += 1;
-          dsp.beatCooldown = 0.24;
+          dsp.beatCooldown = 0.16;
           dsp.kickPulse = Math.max(dsp.kickPulse, clamp(0.65 + bassDelta * 2.2, 0.65, 1.25));
         }
 
@@ -427,9 +434,12 @@
           smoothReg: 0.5,
           smoothBright: 0.28,
           idleMix: 1.0,
-          idleSettledFrames: 0,
+          idleSettledSec: 0,
+          smoothPhaseSpeed: 0.65,
+          smoothFlowRate: 0.075,
           prevMidi: 0,
           melodyPulse: 0,
+          lastHandledBeatCount: 0,
 
           sectionK: 7,
           activeK: 7,
@@ -441,28 +451,39 @@
 
           shockwaves: [],
           melodyWaves: [],
-          wavePool: [
-            { radius: 0, strength: 0, hueShift: 0 },
-            { radius: 0, strength: 0, hueShift: 0 },
-            { radius: 0, strength: 0, hueShift: 0 },
-            { radius: 0, strength: 0, hueShift: 0 },
-            { radius: 0, strength: 0, hueShift: 0 },
-            { radius: 0, strength: 0, hueShift: 0 }
-          ],
-          wavePoolCursor: 0,
+          shockwavePool: createWavePool(MAX_SHOCKWAVES),
+          melodyWavePool: createWavePool(MAX_MELODY_WAVES),
           switchBurst: 0,
           rainbowFlow: 0,
           scatterBoost: 0
         };
       }
 
-      function allocWaveSlot(formState, radius, strength, hueShift) {
-        var idx = formState.wavePoolCursor;
-        formState.wavePoolCursor = (idx + 1) % formState.wavePool.length;
-        var slot = formState.wavePool[idx];
+      function createWavePool(size) {
+        var pool = new Array(size);
+        for (var i = 0; i < size; i++) {
+          pool[i] = { radius: 0, strength: 0, hueShift: 0, active: false };
+        }
+        return pool;
+      }
+
+      function spawnWave(list, pool, radius, strength, hueShift) {
+        var slot = null;
+        for (var i = 0; i < pool.length; i++) {
+          if (!pool[i].active) {
+            slot = pool[i];
+            break;
+          }
+        }
+        if (!slot && list.length > 0) {
+          slot = list.shift();
+        }
+        if (!slot) return null;
         slot.radius = radius;
         slot.strength = strength;
         slot.hueShift = hueShift || 0;
+        slot.active = true;
+        list.push(slot);
         return slot;
       }
 
@@ -487,7 +508,7 @@
           formState.pendingAspectScaleX *= nextAX / Math.max(0.5, prevAX);
           formState.pendingAspectScaleY *= nextAY / Math.max(0.5, prevAY);
           formState.pendingResizePasses = 24;
-          formState.idleSettledFrames = 0;
+          formState.idleSettledSec = 0;
         }
       }
 
@@ -510,21 +531,19 @@
         }
         if (changed) {
           formState.switchBurst = 0.42;
-          formState.idleSettledFrames = 0;
+          formState.idleSettledSec = 0;
         }
         if (trans.isChorus) {
-          formState.shockwaves.push(allocWaveSlot(formState, 0.05, 1.0, 0));
-          if (formState.shockwaves.length > 3) formState.shockwaves.shift();
-          formState.idleSettledFrames = 0;
+          spawnWave(formState.shockwaves, formState.shockwavePool, 0.05, 1.0, 0);
+          formState.idleSettledSec = 0;
         }
       }
 
       function updateVisualState(formState, features, dt) {
         var safeDt = clamp(dt, 0.001, 0.1);
-        var alpha = 1 - Math.exp(-safeDt / 0.08);
         var slowAlpha = 1 - Math.exp(-safeDt / 0.45);
         var morphAlpha = 1 - Math.exp(-safeDt / 0.24);
-        var idleAlpha = 1 - Math.exp(-safeDt / (features.isSilent ? 0.55 : 0.12));
+        var idleAlpha = 1 - Math.exp(-safeDt / (features.isSilent ? 0.95 : 0.12));
 
         formState.idleMix = lerp(formState.idleMix, features.isSilent ? 1.0 : 0.0, idleAlpha);
 
@@ -534,11 +553,12 @@
         var rawHigh = features.isSilent ? 0.05 : clamp(features.high, 0, 1.35);
         var rawKick = features.isSilent ? 0 : clamp(features.kickPulse, 0, 1.35);
 
-        formState.smoothEnergy = lerp(formState.smoothEnergy, rawEnergy, alpha);
-        formState.smoothBass = lerp(formState.smoothBass, rawBass, alpha);
-        formState.smoothMid = lerp(formState.smoothMid, rawMid, alpha);
-        formState.smoothHigh = lerp(formState.smoothHigh, rawHigh, alpha);
-        formState.smoothKick = lerp(formState.smoothKick, rawKick, alpha * 1.4);
+        var envReleaseTau = features.isSilent ? 0.65 : 0.35;
+        formState.smoothEnergy = smoothAsym(formState.smoothEnergy, rawEnergy, safeDt, 0.08, envReleaseTau);
+        formState.smoothBass = smoothAsym(formState.smoothBass, rawBass, safeDt, 0.08, envReleaseTau);
+        formState.smoothMid = smoothAsym(formState.smoothMid, rawMid, safeDt, 0.08, envReleaseTau);
+        formState.smoothHigh = smoothAsym(formState.smoothHigh, rawHigh, safeDt, 0.08, envReleaseTau);
+        formState.smoothKick = smoothAsym(formState.smoothKick, rawKick, safeDt, 0.055, 0.25);
 
         var midi = features.melodyMidi || 0;
         if (!features.isSilent && midi > 0) {
@@ -548,43 +568,49 @@
               formState.melodyPulse = Math.max(formState.melodyPulse, clamp(deltaMidi * 0.24, 0.18, 1.0));
             }
             if (deltaMidi >= 2.0) {
-              formState.melodyWaves.push(allocWaveSlot(
-                formState,
+              spawnWave(
+                formState.melodyWaves,
+                formState.melodyWavePool,
                 0.06,
                 clamp(deltaMidi * 0.22, 0.45, 1.0),
                 midi >= formState.prevMidi ? 0.24 : -0.24
-              ));
-              if (formState.melodyWaves.length > 3) formState.melodyWaves.shift();
+              );
             }
           }
           formState.prevMidi = midi;
         } else {
           formState.prevMidi = 0;
         }
-        formState.melodyPulse = Math.max(0, formState.melodyPulse - safeDt * 2.2);
+        formState.melodyPulse *= Math.exp(-safeDt / 0.30);
+        if (formState.melodyPulse < 0.001) formState.melodyPulse = 0;
 
         formState.smoothReg = lerp(formState.smoothReg, clamp(features.melodyRegister || 0.5, 0, 1), slowAlpha);
         formState.smoothBright = lerp(formState.smoothBright, clamp(features.brightness || 0.28, 0, 1), slowAlpha);
 
-        var speed = features.isSilent ? 0.65 : 0.68 + formState.smoothEnergy * 1.5 + formState.smoothKick * 0.7;
-        formState.phase = (formState.phase + safeDt * speed) % (Math.PI * 200);
+        var activeSpeed = 0.68 + formState.smoothEnergy * 1.5 + formState.smoothKick * 0.7;
+        var targetSpeed = lerp(activeSpeed, 0.65, formState.idleMix);
+        formState.smoothPhaseSpeed = smoothAsym(formState.smoothPhaseSpeed, targetSpeed, safeDt, 0.10, 0.95);
+        formState.phase = (formState.phase + safeDt * formState.smoothPhaseSpeed) % (Math.PI * 200);
 
-        var flowRate = features.isSilent
-          ? 0.075
-          : 0.14 + formState.smoothEnergy * 0.24 + formState.smoothHigh * 0.28 + formState.smoothBright * 0.14 + formState.smoothKick * 0.28;
-        var flowStep = safeDt * flowRate + formState.melodyPulse * safeDt * 0.30;
-        formState.rainbowFlow = (formState.rainbowFlow + flowStep) % 1;
+        var activeFlow = 0.14 + formState.smoothEnergy * 0.24 + formState.smoothHigh * 0.28 +
+          formState.smoothBright * 0.14 + formState.smoothKick * 0.28 + formState.melodyPulse * 0.30;
+        var targetFlow = lerp(activeFlow, 0.075, formState.idleMix);
+        formState.smoothFlowRate = smoothAsym(formState.smoothFlowRate, targetFlow, safeDt, 0.10, 1.05);
+        formState.rainbowFlow = (formState.rainbowFlow + safeDt * formState.smoothFlowRate) % 1;
 
         var maxWaveR = formState.maxR * 1.1;
-        if (!features.isSilent && features.isBeat) {
-          formState.shockwaves.push(allocWaveSlot(formState, 0.05, 0.85 + formState.smoothBass * 0.32, 0));
-          if (formState.shockwaves.length > 3) formState.shockwaves.shift();
+        if (features.beatCount > formState.lastHandledBeatCount) {
+          formState.lastHandledBeatCount = features.beatCount;
+          if (!features.isSilent) {
+            spawnWave(formState.shockwaves, formState.shockwavePool, 0.05, 0.85 + formState.smoothBass * 0.32, 0);
+          }
         }
         for (var w = formState.shockwaves.length - 1; w >= 0; w--) {
           var sw = formState.shockwaves[w];
           sw.radius += safeDt * 1.75 * Math.max(1.0, formState.maxR * 0.65);
           sw.strength *= Math.exp(-safeDt * 1.45);
           if (sw.radius > maxWaveR || sw.strength < 0.04) {
+            sw.active = false;
             formState.shockwaves.splice(w, 1);
           }
         }
@@ -593,6 +619,7 @@
           mw.radius += safeDt * 2.05 * Math.max(1.0, formState.maxR * 0.65);
           mw.strength *= Math.exp(-safeDt * 1.2);
           if (mw.radius > maxWaveR || mw.strength < 0.04) {
+            mw.active = false;
             formState.melodyWaves.splice(mIdx, 1);
           }
         }
@@ -601,17 +628,18 @@
         formState.smoothM = lerp(formState.smoothM, formState.classicM, morphAlpha);
 
         formState.switchBurst = Math.max(0, formState.switchBurst - safeDt * 2.5);
-        formState.scatterBoost = (features.isSilent ? 0 : formState.smoothKick * 0.55) + formState.switchBurst;
+        formState.scatterBoost = formState.smoothKick * 0.55 * (1 - formState.idleMix) + formState.switchBurst;
 
         var nmSettled =
           Math.abs(formState.smoothN - formState.classicN) < 0.002 &&
           Math.abs(formState.smoothM - formState.classicM) < 0.002;
         if (features.isSilent && nmSettled &&
             formState.shockwaves.length === 0 && formState.melodyWaves.length === 0 &&
-            formState.pendingResizePasses === 0 && formState.switchBurst < 0.005) {
-          formState.idleSettledFrames += 1;
+            formState.pendingResizePasses === 0 && formState.switchBurst < 0.005 &&
+            formState.scatterBoost < 0.005) {
+          formState.idleSettledSec += safeDt;
         } else {
-          formState.idleSettledFrames = 0;
+          formState.idleSettledSec = 0;
         }
       }
 
@@ -646,8 +674,10 @@
           'uniform float u_scatterKick;\n' +
           'uniform float u_phase;\n' +
           'uniform float u_maxR;\n' +
-          'uniform vec2 u_sw[3];\n' +
-          'uniform vec3 u_mw[3];\n' +
+          'uniform int u_swCount;\n' +
+          'uniform int u_mwCount;\n' +
+          'uniform vec2 u_sw[16];\n' +
+          'uniform vec3 u_mw[8];\n' +
           'out vec4 v_posVel;\n' +
           'out vec2 v_state;\n' +
           'void main() {\n' +
@@ -669,7 +699,8 @@
           '  float flare = a_state.y * 0.84;\n' +
           '  float rad = length(pos);\n' +
           '  float ringWidth = 0.08 * u_maxR;\n' +
-          '  for (int w = 0; w < 3; w++) {\n' +
+          '  for (int w = 0; w < 16; w++) {\n' +
+          '    if (w >= u_swCount) break;\n' +
           '    if (u_sw[w].y > 0.001) {\n' +
           '      float diff = abs(rad - u_sw[w].x);\n' +
           '      if (diff < ringWidth) {\n' +
@@ -679,7 +710,8 @@
           '    }\n' +
           '  }\n' +
           '  float mWidth = 0.14 * u_maxR;\n' +
-          '  for (int mw = 0; mw < 3; mw++) {\n' +
+          '  for (int mw = 0; mw < 8; mw++) {\n' +
+          '    if (mw >= u_mwCount) break;\n' +
           '    if (u_mw[mw].y > 0.001) {\n' +
           '      float mDiff = abs(rad - u_mw[mw].x);\n' +
           '      if (mDiff < mWidth) {\n' +
@@ -728,8 +760,10 @@
           'uniform int u_colorMode;\n' +
           'uniform float u_idlePhase;\n' +
           'uniform float u_idleMix;\n' +
-          'uniform vec2 u_sw[3];\n' +
-          'uniform vec3 u_mw[3];\n' +
+          'uniform int u_swCount;\n' +
+          'uniform int u_mwCount;\n' +
+          'uniform vec2 u_sw[16];\n' +
+          'uniform vec3 u_mw[8];\n' +
           'out vec2 v_localPx;\n' +
           'out float v_halfPx;\n' +
           'out float v_hue;\n' +
@@ -746,7 +780,8 @@
           '  }\n' +
           '  float ringDisp = 0.0;\n' +
           '  float ringWidth = 0.08 * u_maxR;\n' +
-          '  for (int w = 0; w < 3; w++) {\n' +
+          '  for (int w = 0; w < 16; w++) {\n' +
+          '    if (w >= u_swCount) break;\n' +
           '    if (u_sw[w].y > 0.001) {\n' +
           '      float diff = abs(rad - u_sw[w].x);\n' +
           '      if (diff < ringWidth) {\n' +
@@ -754,13 +789,15 @@
           '      }\n' +
           '    }\n' +
           '  }\n' +
+          '  ringDisp = min(ringDisp, 0.085);\n' +
           '  if (ringDisp > 0.0001 && rad > 0.0001) {\n' +
           '    p *= 1.0 + ringDisp / rad;\n' +
           '  }\n' +
           '  float radP = length(p);\n' +
           '  float crestHueOffset = 0.0;\n' +
           '  float mWidth = 0.14 * u_maxR;\n' +
-          '  for (int m = 0; m < 3; m++) {\n' +
+          '  for (int m = 0; m < 8; m++) {\n' +
+          '    if (m >= u_mwCount) break;\n' +
           '    if (u_mw[m].y > 0.001) {\n' +
           '      float mDiff = abs(rad - u_mw[m].x);\n' +
           '      if (mDiff < mWidth) {\n' +
@@ -940,6 +977,8 @@
           scatterKick: gl.getUniformLocation(simProg, 'u_scatterKick'),
           phase: gl.getUniformLocation(simProg, 'u_phase'),
           maxR: gl.getUniformLocation(simProg, 'u_maxR'),
+          swCount: gl.getUniformLocation(simProg, 'u_swCount'),
+          mwCount: gl.getUniformLocation(simProg, 'u_mwCount'),
           sw: gl.getUniformLocation(simProg, 'u_sw[0]'),
           mw: gl.getUniformLocation(simProg, 'u_mw[0]')
         };
@@ -955,12 +994,16 @@
           colorMode: gl.getUniformLocation(drawProg, 'u_colorMode'),
           idlePhase: gl.getUniformLocation(drawProg, 'u_idlePhase'),
           idleMix: gl.getUniformLocation(drawProg, 'u_idleMix'),
+          swCount: gl.getUniformLocation(drawProg, 'u_swCount'),
+          mwCount: gl.getUniformLocation(drawProg, 'u_mwCount'),
           sw: gl.getUniformLocation(drawProg, 'u_sw[0]'),
           mw: gl.getUniformLocation(drawProg, 'u_mw[0]')
         };
 
-        var swData = new Float32Array(6);
-        var mwData = new Float32Array(9);
+        var swData = new Float32Array(MAX_SHOCKWAVES * 2);
+        var mwData = new Float32Array(MAX_MELODY_WAVES * 3);
+        var swCount = 0;
+        var mwCount = 0;
         var simPassesRun = 0;
         var simPassesSkipped = 0;
 
@@ -971,20 +1014,24 @@
         function packWaveUniforms(st) {
           var swList = st.shockwaves;
           var mwList = st.melodyWaves;
-          for (var w = 0; w < 3; w++) {
+          swCount = Math.min(swList.length, MAX_SHOCKWAVES);
+          mwCount = Math.min(mwList.length, MAX_MELODY_WAVES);
+          for (var w = 0; w < MAX_SHOCKWAVES; w++) {
             var wOff = w * 2;
-            if (w < swList.length) {
+            if (w < swCount) {
               swData[wOff] = swList[w].radius;
               swData[wOff + 1] = swList[w].strength;
             } else {
               swData[wOff] = 0;
               swData[wOff + 1] = 0;
             }
-            var mOff = w * 3;
-            if (w < mwList.length) {
-              mwData[mOff] = mwList[w].radius;
-              mwData[mOff + 1] = mwList[w].strength;
-              mwData[mOff + 2] = mwList[w].hueShift;
+          }
+          for (var m = 0; m < MAX_MELODY_WAVES; m++) {
+            var mOff = m * 3;
+            if (m < mwCount) {
+              mwData[mOff] = mwList[m].radius;
+              mwData[mOff + 1] = mwList[m].strength;
+              mwData[mOff + 2] = mwList[m].hueShift;
             } else {
               mwData[mOff] = 0;
               mwData[mOff + 1] = 0;
@@ -1011,6 +1058,8 @@
           gl.uniform1f(uSim.scatterKick, kick);
           gl.uniform1f(uSim.phase, st.phase);
           gl.uniform1f(uSim.maxR, Math.max(1.0, st.maxR));
+          gl.uniform1i(uSim.swCount, swCount);
+          gl.uniform1i(uSim.mwCount, mwCount);
           gl.uniform2fv(uSim.sw, swData);
           gl.uniform3fv(uSim.mw, mwData);
 
@@ -1090,6 +1139,8 @@
             gl.uniform1i(uDraw.colorMode, cmIdx);
             gl.uniform1f(uDraw.idlePhase, st.phase);
             gl.uniform1f(uDraw.idleMix, st.idleMix);
+            gl.uniform1i(uDraw.swCount, swCount);
+            gl.uniform1i(uDraw.mwCount, mwCount);
             gl.uniform2fv(uDraw.sw, swData);
             gl.uniform3fv(uDraw.mw, mwData);
 
@@ -1167,6 +1218,7 @@
               var diff = Math.abs(rad - swList[w].radius);
               if (diff < 0.08 * maxR) rDisp += (1 - diff / (0.08 * maxR)) * swList[w].strength * 0.032;
             }
+            rDisp = Math.min(rDisp, 0.085);
             for (var mw = 0; mw < mwList.length; mw++) {
               var md = Math.abs(rad - mwList[mw].radius);
               if (md < 0.14 * maxR) cHue += (1 - md / (0.14 * maxR)) * mwList[mw].strength * mwList[mw].hueShift;
@@ -1371,7 +1423,14 @@
           isPaused: isPaused,
           framesRendered: framesRendered,
           simPassesRun: st.simPassesRun,
-          simPassesSkipped: st.simPassesSkipped
+          simPassesSkipped: st.simPassesSkipped,
+          shockwaveCount: formState.shockwaves.length,
+          melodyWaveCount: formState.melodyWaves.length,
+          shockwaveRadii: formState.shockwaves.map(function (w) { return Number(w.radius.toFixed(4)); }),
+          idleMix: Number(formState.idleMix.toFixed(4)),
+          smoothFlowRate: Number(formState.smoothFlowRate.toFixed(4)),
+          smoothPhaseSpeed: Number(formState.smoothPhaseSpeed.toFixed(4)),
+          idleSettledSec: Number(formState.idleSettledSec.toFixed(4))
         };
       };
 
@@ -1393,7 +1452,10 @@
           }
         }
 
-        if (lastFeatures.isSilent && lastRenderedMs > 0 && (now - lastRenderedMs) < IDLE_FRAME_INTERVAL_MS) {
+        var isSimSettled = formState.idleSettledSec >= 0.35;
+        var isFullyIdle = lastFeatures.isSilent && isSimSettled &&
+          formState.idleMix > 0.97 && Math.abs(formState.smoothFlowRate - 0.075) < 0.008;
+        if (isFullyIdle && lastRenderedMs > 0 && (now - lastRenderedMs) < IDLE_FRAME_INTERVAL_MS) {
           scheduleNextFrame();
           return;
         }
@@ -1403,7 +1465,7 @@
         lastRenderedMs = now;
 
         updateVisualState(formState, lastFeatures, dt);
-        var skipSim = formState.idleSettledFrames >= 12;
+        var skipSim = formState.idleSettledSec >= 0.35;
         if (renderer) {
           renderer.draw(formState, cssW, cssH, dpr, dt, skipSim);
         }

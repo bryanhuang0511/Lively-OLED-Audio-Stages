@@ -1,7 +1,7 @@
 # build.ps1 - Clean isolated Lively Wallpaper stage ZIP packager (ASCII only)
 param(
     [switch]$PackageZip,
-    [string]$StageVersion = "1.0.0"
+    [string]$StageVersion = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -38,6 +38,27 @@ function Audit-ReleaseZip {
     }
 }
 
+function Resolve-StageVersion {
+    param(
+        [string]$ManifestPath,
+        [string]$OverrideVersion
+    )
+    $stageInfo = Get-Content -Path $ManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($stageInfo.FileName -ne "index.html") { throw "$ManifestPath FileName must be 'index.html', got '$($stageInfo.FileName)'" }
+    if ($stageInfo.Arguments -ne "--audio") { throw "$ManifestPath Arguments must be '--audio', got '$($stageInfo.Arguments)'" }
+    if ($OverrideVersion) {
+        if (-not $stageInfo.AppVersion.StartsWith($OverrideVersion)) {
+            throw "Version mismatch in ${ManifestPath}: '$($stageInfo.AppVersion)' does not start with '$OverrideVersion'"
+        }
+        return $OverrideVersion
+    }
+    $parts = ($stageInfo.AppVersion -split '\.')
+    if ($parts.Count -lt 3) {
+        throw "Unexpected AppVersion format in ${ManifestPath}: '$($stageInfo.AppVersion)'"
+    }
+    return "$($parts[0]).$($parts[1]).$($parts[2])"
+}
+
 function Package-Stage {
     param(
         [string]$CategoryDir,
@@ -56,16 +77,8 @@ function Package-Stage {
         if (-not (Test-Path $reqFile)) { throw "Missing stage runtime file: $reqFile" }
     }
 
-    $stageInfo = Get-Content -Path $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($stageInfo.FileName -ne "index.html") { throw "$CategoryDir/$Name LivelyInfo.json FileName must be 'index.html', got '$($stageInfo.FileName)'" }
-    if (-not $stageInfo.AppVersion.StartsWith($Version)) {
-        throw "Version mismatch in $CategoryDir/$Name/LivelyInfo.json: '$($stageInfo.AppVersion)' does not start with '$Version'"
-    }
-    if ($stageInfo.Arguments -ne "--audio") {
-        throw "$CategoryDir/$Name LivelyInfo.json Arguments must be '--audio', got '$($stageInfo.Arguments)'"
-    }
-
-    $zipPath = Join-Path $ReleasesDir "${ZipPrefix}_v${Version}.zip"
+    $resolvedVer = Resolve-StageVersion -ManifestPath $manifestPath -OverrideVersion $Version
+    $zipPath = Join-Path $ReleasesDir "${ZipPrefix}_v${resolvedVer}.zip"
     Remove-Item -Force $zipPath -ErrorAction SilentlyContinue
 
     $stageDir = Join-Path $PSScriptRoot "build\_stage_${CategoryDir}_${Name}"
